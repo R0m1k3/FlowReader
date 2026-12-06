@@ -7,6 +7,7 @@ import { ArticleCard } from '../components/ArticleCard';
 import { ArticleRow } from '../components/ArticleRow';
 import { DateGroupHeader } from '../components/DateGroupHeader';
 import { TodayPanel } from '../components/TodayPanel';
+import { Onboarding } from '../components/Onboarding';
 import { Reader } from '../components/reader/Reader';
 import { Icon } from '../components/Icon';
 import { findCachedArticle, useArticleActions } from '../hooks/useArticleActions';
@@ -80,7 +81,10 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
     const favorites = scope === 'favorites';
     const feedId = favorites ? null : scope;
     const unreadOnly = unreadPref && !favorites;
-    const paneMode = !isMobile && view === 'list';
+    const { data: feeds } = useFeeds();
+    // First launch: the onboarding panel takes the whole width until a feed exists.
+    const noFeeds = feeds?.length === 0;
+    const paneMode = !isMobile && view === 'list' && !noFeeds;
 
     const listKey = useMemo(
         () => ['articles', { feedId, favorites, unread: unreadOnly }] as const,
@@ -101,7 +105,6 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
     const articles = useMemo(() => data?.pages.flat() ?? [], [data]);
     const groups = useMemo(() => groupByDay(articles), [articles]);
 
-    const { data: feeds } = useFeeds();
     const unreadTotal = useMemo(() => {
         if (!feeds) return 0;
         if (feedId) return feeds.find((f) => f.id === feedId)?.unread_count ?? 0;
@@ -439,7 +442,9 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                 )}
 
                 <div className={view === 'magazine' ? 'max-w-[2400px] mx-auto px-4 sm:px-6 md:px-8 pb-6' : 'bg-carbon-light'}>
-                    {isPending ? (
+                    {noFeeds ? (
+                        <Onboarding onAddFeed={() => openDialog('add')} />
+                    ) : isPending ? (
                         <div role="status" aria-label="Chargement des articles">
                             {Array.from({ length: 6 }, (_, i) => (
                                 <div key={i} className="flex gap-3.5 pl-[30px] pr-4 py-[var(--row-py)] border-b border-line">
