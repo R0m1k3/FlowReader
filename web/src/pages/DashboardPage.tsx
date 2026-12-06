@@ -1,21 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
-import { articlesApi, cursorAfter, type Article } from '../api/articles';
+import { articlesApi, cursorAfter, type Article, type MarkAllResult } from '../api/articles';
 import { feedsApi } from '../api/feeds';
 import { ArticleCard } from '../components/ArticleCard';
 import { ArticleRow } from '../components/ArticleRow';
+import { DateGroupHeader } from '../components/DateGroupHeader';
+import { TodayPanel } from '../components/TodayPanel';
+import { Onboarding } from '../components/Onboarding';
 import { Reader } from '../components/reader/Reader';
 import { Icon } from '../components/Icon';
+import { Toast } from '../components/Toast';
 import { findCachedArticle, useArticleActions } from '../hooks/useArticleActions';
 import { useLive } from '../hooks/useWebsocket';
 import { prefersReducedMotion, useIsMobile } from '../hooks/useIsMobile';
-import { useFeeds, useScopeLabel } from '../hooks/useFeeds';
+import { useFeeds, useLaterCount, useScopeLabel } from '../hooks/useFeeds';
 import { onMenuKeyDown, useDismiss } from '../hooks/useDismiss';
 import { usePrefs } from '../stores/prefsStore';
 import { useUI } from '../stores/uiStore';
+import { dayGroupLabel } from '../lib/format';
 
 const PAGE_SIZE = 30;
+
+interface DayGroup {
+    label: string;
+    /** Flat index of the group's first article in `articles` (keeps the data-index contract). */
+    start: number;
+    items: Article[];
+}
+
+/** Consecutive runs of the (sort_at DESC) list sharing a day label. */
+function groupByDay(articles: Article[]): DayGroup[] {
+    const groups: DayGroup[] = [];
+    articles.forEach((a, i) => {
+        const label = dayGroupLabel(a.sort_at);
+        const last = groups[groups.length - 1];
+        if (last && last.label === label) last.items.push(a);
+        else groups.push({ label, start: i, items: [a] });
+    });
+    return groups;
+}
 
 interface DashboardPageProps {
     /** Hidden (kept mounted) while focus mode or the feeds tab is shown, to preserve scroll. */
@@ -36,6 +60,7 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
     const qc = useQueryClient();
     const [params, setParams] = useSearchParams();
     const listRef = useRef<HTMLElement>(null);
+    const headerRef = useRef<HTMLElement>(null);
     const loadMoreRef = useRef<HTMLDivElement>(null);
     const [showScrollTop, setShowScrollTop] = useState(false);
     const isMobile = useIsMobile();
@@ -43,6 +68,7 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
     const scope = useUI((s) => s.scope);
     const setDrawerOpen = useUI((s) => s.setDrawerOpen);
     const setSearchOpen = useUI((s) => s.setSearchOpen);
+    const setFocusOpen = useUI((s) => s.setFocusOpen);
     const openDialog = useUI((s) => s.openDialog);
     const label = useScopeLabel(scope);
     const unreadPref = usePrefs((s) => s.unreadOnly);
@@ -51,23 +77,32 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
     const setView = usePrefs((s) => s.setView);
     const newCount = useLive((s) => s.newCount);
     const clearNew = useLive((s) => s.clearNew);
-    const { setRead, toggleRead, toggleFavorite } = useArticleActions();
+    const { setRead, toggleRead, toggleFavorite, toggleLater } = useArticleActions();
 
     const favorites = scope === 'favorites';
-    const feedId = favorites ? null : scope;
-    const unreadOnly = unreadPref && !favorites;
-    const paneMode = !isMobile && view === 'list';
+    const later = scope === 'later';
+    // Favourites and "Plus tard" are saved sets: shown whole, read or not.
+    const savedSet = favorites || later;
+    const feedId = savedSet ? null : scope;
+    const unreadOnly = unreadPref && !savedSet;
+    const { data: laterCount } = useLaterCount();
+    const { data: feeds } = useFeeds();
+    // First launch: the onboarding panel takes the whole width until a feed exists.
+    const noFeeds = feeds?.length === 0;
+    const paneMode = !isMobile && view === 'list' && !noFeeds;
 
     const listKey = useMemo(
-        () => ['articles', { feedId, favorites, unread: unreadOnly }] as const,
-        [feedId, favorites, unreadOnly],
+        () => ['articles', { feedId, favorites, later, unread: unreadOnly }] as const,
+        [feedId, favorites, later, unreadOnly],
     );
 
     const { data, isPending, isError, refetch, isFetching, fetchNextPage, hasNextPage, isFetchingNextPage, isPlaceholderData } =
         useInfiniteQuery({
             queryKey: listKey,
             queryFn: ({ pageParam }) =>
-                articlesApi.list({ limit: PAGE_SIZE, cursor: pageParam || undefined, unread: unreadOnly, favorites, feedId }),
+                later
+                    ? articlesApi.listLater({ limit: PAGE_SIZE, cursor: pageParam || undefined, unread: unreadOnly })
+                    : articlesApi.list({ limit: PAGE_SIZE, cursor: pageParam || undefined, unread: unreadOnly, favorites, feedId }),
             initialPageParam: '' as string,
             getNextPageParam: (last) => (last.length < PAGE_SIZE ? undefined : cursorAfter(last[last.length - 1])),
             // Keep showing the previous list while another feed or filter loads.
@@ -75,8 +110,8 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
         });
 
     const articles = useMemo(() => data?.pages.flat() ?? [], [data]);
+    const groups = useMemo(() => groupByDay(articles), [articles]);
 
-    const { data: feeds } = useFeeds();
     const unreadTotal = useMemo(() => {
         if (!feeds) return 0;
         if (feedId) return feeds.find((f) => f.id === feedId)?.unread_count ?? 0;
@@ -185,21 +220,48 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
         return () => el.removeEventListener('scroll', onScroll);
     }, []);
 
+    // The list header's height (one row on desktop, two on phones) positions
+    // the sticky day headers and the "new articles" banner under it.
+    useEffect(() => {
+        const head = headerRef.current;
+        const list = listRef.current;
+        if (!head || !list) return;
+        const update = () => list.style.setProperty('--list-head-h', `${head.offsetHeight}px`);
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(head);
+        return () => observer.disconnect();
+    }, [isMobile]);
+
     const scrollTop = () => listRef.current?.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
 
     const refreshMutation = useMutation({ mutationFn: () => feedsApi.refresh() });
 
+    // "Tout marquer comme lu" runs at once; a toast offers to undo it for 10 s.
+    const [toast, setToast] = useState<{ message: string; batch?: string } | null>(null);
+    const invalidateLists = useCallback(() => {
+        qc.invalidateQueries({ queryKey: ['articles'] });
+        qc.invalidateQueries({ queryKey: ['feeds'] });
+    }, [qc]);
     const markAllMutation = useMutation({
-        mutationFn: () => (feedId ? articlesApi.markAllRead(feedId) : articlesApi.markAllReadGlobal()),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['articles'] });
-            qc.invalidateQueries({ queryKey: ['feeds'] });
+        mutationFn: (): Promise<MarkAllResult> => (feedId ? articlesApi.markAllRead(feedId) : articlesApi.markAllReadGlobal()),
+        onSuccess: ({ count, batch_at }) => {
+            invalidateLists();
+            if (count > 0 && batch_at) {
+                const s = count > 1 ? 's' : '';
+                setToast({ message: `${count} article${s} marqué${s} comme lu${s}`, batch: batch_at });
+            }
         },
     });
-    const markAll = () => {
-        if (window.confirm(`Marquer ${unreadTotal} article${unreadTotal > 1 ? 's' : ''} comme lu${unreadTotal > 1 ? 's' : ''} ?`)) {
-            markAllMutation.mutate();
-        }
+    const undoMutation = useMutation({
+        mutationFn: (batch: string) => articlesApi.undoMarkRead(batch),
+        onSuccess: invalidateLists,
+        onError: () => setToast({ message: 'Impossible d’annuler : le délai est dépassé' }),
+    });
+    const markAll = () => markAllMutation.mutate();
+    const undoMarkAll = () => {
+        if (toast?.batch) undoMutation.mutate(toast.batch);
+        setToast(null);
     };
 
     const showNew = () => {
@@ -267,9 +329,12 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
         return () => window.removeEventListener('keydown', onKey);
     }, [hidden, openId, articles, hasNextPage, fetchNextPage, openReader, toggleRead, toggleFavorite, setUnreadOnly, unreadPref, refreshMutation, openDialog]);
 
+    const waiting = laterCount ?? articles.length;
     const subtitle = favorites
         ? `${articles.length}${hasNextPage ? '+' : ''} favori${articles.length > 1 ? 's' : ''}`
-        : currentFeed?.fetch_error
+        : later
+          ? `${waiting} article${waiting > 1 ? 's' : ''} en attente`
+          : currentFeed?.fetch_error
           ? 'Ce flux ne se met plus à jour'
           : unreadTotal === 0
             ? 'Tout est lu'
@@ -277,59 +342,87 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
 
     const position = openIndex >= 0 ? `${openIndex + 1} sur ${articles.length}${hasNextPage ? '+' : ''}` : undefined;
 
-    const header = (
-        <header className="sticky top-0 z-20 bg-carbon md:bg-carbon-light border-b border-line pt-safe">
-            <div className={`flex items-start gap-0.5 pl-5 pr-2 md:pr-3 pt-3 md:pt-4 ${!paneMode ? 'md:px-8' : ''}`}>
-                <button onClick={() => setDrawerOpen(true)} className="hidden md:inline-flex xl:hidden tool-btn -ml-3 mr-1" aria-label="Mes flux" title="Mes flux">
+    const subtitleEl = (
+        <p className={`min-w-0 truncate text-[13px] ${currentFeed?.fetch_error ? 'text-danger' : 'text-paper-muted'}`} aria-live="polite">
+            {subtitle}
+        </p>
+    );
+
+    const filter = !savedSet && (
+        <div className={`segmented shrink-0 ${paneMode ? '!p-0.5 [&>button]:!min-h-8 [&>button]:!px-2 [&>button]:!text-[12px]' : ''}`} role="group" aria-label="Articles affichés">
+            <button aria-pressed={unreadPref} onClick={() => setUnreadOnly(true)}>Non lus</button>
+            <button aria-pressed={!unreadPref} onClick={() => setUnreadOnly(false)}>Tous</button>
+        </div>
+    );
+
+    const searchButton = (
+        <button onClick={() => setSearchOpen(true)} className="tool-btn !text-paper-white xl:hidden" aria-label="Rechercher" title="Rechercher (/)">
+            <Icon name="search" size={22} />
+        </button>
+    );
+
+    const viewButton = (v: 'list' | 'magazine') => (
+        <button
+            key={v}
+            onClick={() => setView(v)}
+            aria-pressed={view === v}
+            className={`tool-btn ${view === v ? '!bg-carbon-dark !text-paper-white' : ''}`}
+            aria-label={v === 'list' ? 'Vue liste' : 'Vue magazine'}
+            title={v === 'list' ? 'Vue liste' : 'Vue magazine'}
+        >
+            <Icon name={v === 'list' ? 'list' : 'grid'} size={19} />
+        </button>
+    );
+
+    const header = isMobile ? (
+        // Phones: two rows (title and actions, then the filter).
+        <header ref={headerRef} className="sticky top-0 z-20 bg-carbon border-b border-line pt-safe">
+            <div className="flex items-start gap-0.5 pl-5 pr-2 pt-3">
+                <div className="flex-1 min-w-0 pt-0.5">
+                    <h1 className="text-[30px] font-semibold leading-[1.08] tracking-[-0.02em] truncate">{label}</h1>
+                    <div className="mt-1">{subtitleEl}</div>
+                </div>
+                {searchButton}
+                <MoreMenu savedSet={savedSet} unreadTotal={unreadTotal} onRefresh={() => refreshMutation.mutate()} onMarkAll={markAll} view={view} setView={setView} />
+            </div>
+            <div className="flex items-center px-5 pt-2.5 pb-3">{filter}</div>
+        </header>
+    ) : (
+        // Tablets and desktops: one ~64 px row. It wraps only when the column
+        // is too narrow for the title next to the tools (tablet drawer layout).
+        <header ref={headerRef} className="sticky top-0 z-20 bg-carbon-light border-b border-line pt-safe">
+            <div className={`flex flex-wrap items-center gap-x-1 gap-y-1 min-h-16 py-2.5 ${paneMode ? 'pl-4 pr-1' : 'pl-8 pr-6'}`}>
+                <button onClick={() => setDrawerOpen(true)} className="xl:hidden tool-btn -ml-2" aria-label="Mes flux" title="Mes flux">
                     <Icon name="menu" size={20} />
                 </button>
-                <div className="flex-1 min-w-0 pt-0.5">
-                    <h1 className="text-[34px] md:text-[28px] font-semibold leading-[1.08] tracking-[-0.02em] truncate">{label}</h1>
-                    <p className={`mt-1 text-[13px] ${currentFeed?.fetch_error ? 'text-danger' : 'text-paper-muted'}`} aria-live="polite">
-                        {subtitle}
-                    </p>
+                {/* The title keeps its full width (the tools wrap below it first);
+                    only the subtitle gives way, down to nothing. */}
+                <div className="flex-1 basis-24 max-w-full flex items-baseline gap-2 mr-1">
+                    <h1 className="shrink-0 max-w-full whitespace-nowrap overflow-hidden text-ellipsis text-[28px] font-semibold leading-[1.1] tracking-[-0.01em]">{label}</h1>
+                    {subtitleEl}
                 </div>
-                <button onClick={() => setSearchOpen(true)} className="tool-btn !text-paper-white xl:hidden" aria-label="Rechercher" title="Rechercher (/)">
-                    <Icon name="search" size={22} />
-                </button>
-                <button onClick={() => refreshMutation.mutate()} disabled={refreshMutation.isPending} className="hidden md:inline-flex tool-btn" aria-label="Actualiser les flux" title="Actualiser (r)">
-                    <Icon name="refresh" size={19} className={refreshMutation.isPending ? 'animate-spin' : ''} />
-                </button>
-                {!favorites && unreadTotal > 0 && (
-                    <button onClick={markAll} className="hidden md:inline-flex tool-btn" aria-label="Tout marquer comme lu" title="Tout marquer comme lu">
-                        <Icon name="checkAll" size={19} />
-                    </button>
-                )}
-                <MoreMenu favorites={favorites} unreadTotal={unreadTotal} onRefresh={() => refreshMutation.mutate()} onMarkAll={markAll} view={view} setView={setView} />
-            </div>
-            <div className={`flex items-center justify-between gap-2 px-5 md:pr-3 pt-2.5 pb-3 ${!paneMode ? 'md:px-8' : ''}`}>
-                {!favorites ? (
-                    <div className="segmented" role="group" aria-label="Articles affichés">
-                        <button aria-pressed={unreadPref} onClick={() => setUnreadOnly(true)}>Non lus</button>
-                        <button aria-pressed={!unreadPref} onClick={() => setUnreadOnly(false)}>Tous</button>
+                <div className="ml-auto flex items-center gap-1">
+                    {filter}
+                    <div className="flex items-center">
+                        {searchButton}
+                        <button onClick={() => refreshMutation.mutate()} disabled={refreshMutation.isPending} className="tool-btn" aria-label="Actualiser les flux" title="Actualiser (r)">
+                            <Icon name="refresh" size={19} className={refreshMutation.isPending ? 'animate-spin' : ''} />
+                        </button>
+                        {!savedSet && unreadTotal > 0 && (
+                            <button onClick={markAll} disabled={markAllMutation.isPending} className="tool-btn" aria-label="Tout marquer comme lu" title="Tout marquer comme lu">
+                                <Icon name="checkAll" size={19} />
+                            </button>
+                        )}
+                        {/* The narrow list column (always the list view) keeps a single switch to the magazine. */}
+                        {paneMode ? (
+                            viewButton('magazine')
+                        ) : (
+                            <div className="flex items-center" role="group" aria-label="Disposition">
+                                {viewButton('list')}
+                                {viewButton('magazine')}
+                            </div>
+                        )}
                     </div>
-                ) : (
-                    <span />
-                )}
-                <div className="hidden md:inline-flex gap-0.5" role="group" aria-label="Disposition">
-                    <button
-                        onClick={() => setView('list')}
-                        aria-pressed={view === 'list'}
-                        className={`tool-btn !w-9 !h-9 !rounded-lg ${view === 'list' ? '!bg-carbon-dark !text-paper-white' : ''}`}
-                        aria-label="Vue liste"
-                        title="Vue liste"
-                    >
-                        <Icon name="list" size={18} />
-                    </button>
-                    <button
-                        onClick={() => setView('magazine')}
-                        aria-pressed={view === 'magazine'}
-                        className={`tool-btn !w-9 !h-9 !rounded-lg ${view === 'magazine' ? '!bg-carbon-dark !text-paper-white' : ''}`}
-                        aria-label="Vue magazine"
-                        title="Vue magazine"
-                    >
-                        <Icon name="grid" size={18} />
-                    </button>
                 </div>
             </div>
         </header>
@@ -356,7 +449,7 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                 ref={listRef}
                 aria-label="Articles"
                 aria-busy={isFetching}
-                className={`relative min-h-0 overflow-y-auto overscroll-contain bg-carbon md:bg-carbon-light ${
+                className={`relative min-h-0 overflow-y-auto overscroll-contain scroll-pt-[calc(var(--list-head-h,0px)+32px)] bg-carbon md:bg-carbon-light ${
                     paneMode ? 'w-[min(400px,42vw)] shrink-0 border-r border-line' : 'flex-1 min-w-0'
                 }`}
             >
@@ -364,7 +457,7 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
 
                 {/* New articles are announced, never inserted under the reader's eyes */}
                 {newCount > 0 && (
-                    <div className="sticky top-[132px] md:top-[124px] z-10 flex justify-center pt-3 pointer-events-none">
+                    <div className="sticky top-[var(--list-head-h,0px)] z-10 flex justify-center pt-3 pointer-events-none">
                         <button onClick={showNew} className="btn-primary !min-h-9 !px-4 pointer-events-auto shadow-[var(--shadow-lift)]">
                             <Icon name="arrowUp" size={14} strokeWidth={2.2} />
                             {newCount} nouvel{newCount > 1 ? 's' : ''} article{newCount > 1 ? 's' : ''}
@@ -372,17 +465,19 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                     </div>
                 )}
 
-                <div className={view === 'magazine' ? 'max-w-[2400px] mx-auto px-4 sm:px-6 md:px-8 py-6' : 'bg-carbon-light'}>
-                    {isPending ? (
+                <div className={view === 'magazine' ? 'max-w-[2400px] mx-auto px-4 sm:px-6 md:px-8 pb-6' : 'bg-carbon-light'}>
+                    {noFeeds ? (
+                        <Onboarding onAddFeed={() => openDialog('add')} />
+                    ) : isPending ? (
                         <div role="status" aria-label="Chargement des articles">
                             {Array.from({ length: 6 }, (_, i) => (
-                                <div key={i} className="flex gap-3 pl-8 pr-4 py-4 border-b border-line">
+                                <div key={i} className="flex gap-3.5 pl-[30px] pr-4 py-[var(--row-py)] border-b border-line">
                                     <div className="flex-1 space-y-2.5">
                                         <div className="h-3 w-1/3 rounded bg-carbon-dark animate-pulse" />
                                         <div className="h-4 w-11/12 rounded bg-carbon-dark animate-pulse" />
                                         <div className="h-4 w-2/3 rounded bg-carbon-dark animate-pulse" />
                                     </div>
-                                    <div className="w-16 h-16 rounded-xl bg-carbon-dark animate-pulse" />
+                                    <div className="mt-[22px] w-[var(--thumb-w)] h-[var(--thumb-h)] rounded-[10px] bg-carbon-dark animate-pulse" />
                                 </div>
                             ))}
                         </div>
@@ -396,30 +491,44 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                     ) : articles.length > 0 ? (
                         <>
                             {view === 'magazine' ? (
-                                <div className={`article-grid transition-opacity ${isPlaceholderData ? 'opacity-60' : ''}`}>
-                                    {articles.map((article, i) => (
-                                        <ArticleCard
-                                            key={article.id}
-                                            index={i}
-                                            article={article}
-                                            onOpen={openReader}
-                                            onToggleRead={toggleRead}
-                                            onToggleFavorite={toggleFavorite}
-                                        />
+                                <div className={`flex flex-col gap-6 transition-opacity ${isPlaceholderData ? 'opacity-60' : ''}`}>
+                                    {groups.map((g) => (
+                                        <section key={g.start} aria-labelledby={`day-${g.start}`}>
+                                            <DateGroupHeader id={`day-${g.start}`} label={g.label} className="-mx-4 sm:-mx-6 md:-mx-8 mb-6" />
+                                            <div className="article-grid">
+                                                {g.items.map((article, j) => (
+                                                    <ArticleCard
+                                                        key={article.id}
+                                                        index={g.start + j}
+                                                        article={article}
+                                                        onOpen={openReader}
+                                                        onToggleRead={toggleRead}
+                                                        onToggleFavorite={toggleFavorite}
+                                                        onToggleLater={toggleLater}
+                                                    />
+                                                ))}
+                                            </div>
+                                        </section>
                                     ))}
                                 </div>
                             ) : (
                                 <div className={`transition-opacity ${isPlaceholderData ? 'opacity-60' : ''}`}>
-                                    {articles.map((article, i) => (
-                                        <ArticleRow
-                                            key={article.id}
-                                            index={i}
-                                            article={article}
-                                            selected={paneMode && article.id === openId}
-                                            onOpen={openReader}
-                                            onToggleRead={toggleRead}
-                                            onToggleFavorite={toggleFavorite}
-                                        />
+                                    {groups.map((g) => (
+                                        <section key={g.start} aria-labelledby={`day-${g.start}`}>
+                                            <DateGroupHeader id={`day-${g.start}`} label={g.label} />
+                                            {g.items.map((article, j) => (
+                                                <ArticleRow
+                                                    key={article.id}
+                                                    index={g.start + j}
+                                                    article={article}
+                                                    selected={paneMode && article.id === openId}
+                                                    onOpen={openReader}
+                                                    onToggleRead={toggleRead}
+                                                    onToggleFavorite={toggleFavorite}
+                                                    onToggleLater={toggleLater}
+                                                />
+                                            ))}
+                                        </section>
                                     ))}
                                 </div>
                             )}
@@ -435,21 +544,23 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                     ) : (
                         <div className="flex flex-col items-center justify-center py-20 text-center px-8 gap-3">
                             <span aria-hidden="true" className="w-16 h-16 rounded-full bg-nature-soft text-nature flex items-center justify-center">
-                                <Icon name={favorites ? 'star' : 'check'} size={28} strokeWidth={2} />
+                                <Icon name={favorites ? 'star' : later ? 'clock' : 'check'} size={28} strokeWidth={2} />
                             </span>
                             <p className="text-paper-white font-serif text-2xl font-semibold">
-                                {favorites ? 'Aucun favori' : unreadOnly && (feeds?.length ?? 0) > 0 ? 'Tout est lu' : 'Aucun article'}
+                                {favorites ? 'Aucun favori' : later ? 'Rien en attente' : unreadOnly && (feeds?.length ?? 0) > 0 ? 'Tout est lu' : 'Aucun article'}
                             </p>
                             <p className="text-paper-muted text-sm max-w-xs">
                                 {favorites
                                     ? 'Touchez l’étoile d’un article pour le retrouver ici.'
-                                    : unreadOnly && (feeds?.length ?? 0) > 0
+                                    : later
+                                      ? 'Touchez l’horloge d’un article pour le garder ici et le lire plus tard.'
+                                      : unreadOnly && (feeds?.length ?? 0) > 0
                                       ? 'Les nouveaux articles apparaîtront ici.'
                                       : 'Ajoutez un flux pour commencer.'}
                             </p>
                             {unreadOnly && (feeds?.length ?? 0) > 0 ? (
                                 <button onClick={() => setUnreadOnly(false)} className="btn-secondary mt-2">Voir tous les articles</button>
-                            ) : !favorites && (feeds?.length ?? 0) === 0 ? (
+                            ) : !savedSet && (feeds?.length ?? 0) === 0 ? (
                                 <button onClick={() => openDialog('add')} className="btn-primary mt-2">Ajouter un flux</button>
                             ) : null}
                         </div>
@@ -474,33 +585,42 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
             {paneMode && (
                 <div className="flex-1 min-w-0 min-h-0 bg-carbon-light">
                     {reader || (
-                        <div className="h-full flex flex-col items-center justify-center gap-3 px-8 text-center">
-                            <span aria-hidden="true" className="w-16 h-16 rounded-full bg-carbon-dark text-paper-muted flex items-center justify-center">
-                                <Icon name="book" size={28} />
-                            </span>
-                            <p className="font-serif text-xl font-semibold text-paper-white">Choisissez un article</p>
-                            <p className="text-sm text-paper-muted">
-                                <kbd className="kbd">j</kbd> <kbd className="kbd">k</kbd> pour parcourir la liste, <kbd className="kbd">o</kbd> pour ouvrir.
-                            </p>
-                        </div>
+                        <TodayPanel
+                            articles={articles}
+                            hasMore={!!hasNextPage}
+                            partialView={scope !== null || !unreadOnly}
+                            onOpen={openReader}
+                            onFocusMode={() => setFocusOpen(true)}
+                        />
                     )}
                 </div>
             )}
             {!paneMode && reader}
+            {/* Kept while the feeds page or focus mode covers the list: the undo window keeps running. */}
+            {toast && (
+                <Toast
+                    key={toast.batch ?? toast.message}
+                    message={toast.message}
+                    actionLabel={toast.batch ? 'Annuler' : undefined}
+                    onAction={toast.batch ? undoMarkAll : undefined}
+                    onClose={() => setToast(null)}
+                />
+            )}
         </div>
     );
 }
 
 /** "⋯" menu of the list header on phones. */
 function MoreMenu({
-    favorites,
+    savedSet,
     unreadTotal,
     onRefresh,
     onMarkAll,
     view,
     setView,
 }: {
-    favorites: boolean;
+    /** Favourites or "Plus tard": nothing to mark as read in bulk. */
+    savedSet: boolean;
     unreadTotal: number;
     onRefresh: () => void;
     onMarkAll: () => void;
@@ -532,7 +652,7 @@ function MoreMenu({
                         <Icon name="refresh" size={19} className="text-paper-muted" />
                         Actualiser les flux
                     </button>
-                    {!favorites && unreadTotal > 0 && (
+                    {!savedSet && unreadTotal > 0 && (
                         <button role="menuitem" className={item} onClick={run(onMarkAll)}>
                             <Icon name="checkAll" size={19} className="text-paper-muted" />
                             Tout marquer comme lu

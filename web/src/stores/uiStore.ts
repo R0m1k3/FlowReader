@@ -1,13 +1,13 @@
 import { create } from 'zustand';
 
-/** What the article list shows: everything, the favorites, or one feed (its id). */
-export type Scope = null | 'favorites' | string;
+/** What the article list shows: everything, the favorites, the "Plus tard" queue, or one feed (its id). */
+export type Scope = null | 'favorites' | 'later' | string;
 
-type Dialog = null | 'add' | 'manage' | 'help';
+type Dialog = null | 'add' | 'help';
 
 interface UIState {
     scope: Scope;
-    /** Mobile only: the "Flux" tab replaces the list. */
+    /** 'feeds': the feeds page replaces the list (every screen size). */
     tab: 'list' | 'feeds';
     focusOpen: boolean;
     searchOpen: boolean;
@@ -32,7 +32,7 @@ export const useUI = create<UIState>()((set) => ({
     dialog: null,
     // Choosing what to read always brings the list back.
     setScope: (scope) => set({ scope, tab: 'list', drawerOpen: false }),
-    setTab: (tab) => set({ tab }),
+    setTab: (tab) => set({ tab, drawerOpen: false }),
     setFocusOpen: (focusOpen) => set({ focusOpen, drawerOpen: false }),
     setSearchOpen: (searchOpen) => set({ searchOpen, drawerOpen: false }),
     setDrawerOpen: (drawerOpen) => set({ drawerOpen }),

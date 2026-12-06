@@ -17,6 +17,8 @@ export interface Article {
     is_read: boolean;
     is_favorite: boolean;
     read_at?: string;
+    /** Set while the article is in the "Plus tard" queue. */
+    later_at?: string;
     created_at: string;
     word_count: number;
     reading_time: number;
@@ -35,6 +37,13 @@ export interface ListArticlesOptions {
     unread?: boolean;
     favorites?: boolean;
     feedId?: string | null;
+}
+
+/** Result of a bulk mark; `batch_at` identifies it for undo (null when nothing changed). */
+export interface MarkAllResult {
+    message: string;
+    count: number;
+    batch_at: string | null;
 }
 
 /** Keyset cursor for the page following `last`. */
@@ -57,6 +66,24 @@ export const articlesApi = {
         return apiFetch<Article[]>(qs ? `${path}?${qs}` : path);
     },
 
+    /** The "Plus tard" queue: same order and cursor as the other lists. */
+    listLater(options: Pick<ListArticlesOptions, 'limit' | 'cursor' | 'unread'> = {}): Promise<Article[]> {
+        const params = new URLSearchParams();
+        if (options.limit) params.set('limit', String(options.limit));
+        if (options.cursor) params.set('cursor', options.cursor);
+        if (options.unread) params.set('unread', 'true');
+        const qs = params.toString();
+        return apiFetch<Article[]>(qs ? `/articles/later?${qs}` : '/articles/later');
+    },
+
+    laterCount(): Promise<{ count: number }> {
+        return apiFetch('/articles/later/count');
+    },
+
+    setLater(id: string, on: boolean): Promise<{ is_later: boolean }> {
+        return apiFetch(`/articles/${id}/later`, { method: on ? 'POST' : 'DELETE' });
+    },
+
     get(id: string): Promise<ArticleDetail> {
         return apiFetch<ArticleDetail>(`/articles/${id}`);
     },
@@ -73,12 +100,21 @@ export const articlesApi = {
         return apiFetch(`/articles/${id}/favorite`, { method: 'POST' });
     },
 
-    markAllRead(feedId: string): Promise<{ message: string; count: number }> {
+    markAllRead(feedId: string): Promise<MarkAllResult> {
         return apiFetch(`/feeds/${feedId}/read-all`, { method: 'POST' });
     },
 
-    markAllReadGlobal(): Promise<{ message: string; count: number }> {
+    markAllReadGlobal(): Promise<MarkAllResult> {
         return apiFetch('/articles/read-all', { method: 'POST' });
+    },
+
+    /** Reverts a bulk mark (within 10 minutes; 410 afterwards). */
+    undoMarkRead(batch_at: string): Promise<{ count: number }> {
+        return apiFetch('/articles/read-all/undo', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ batch_at }),
+        });
     },
 
     search(query: string, limit = 30, offset = 0): Promise<Article[]> {

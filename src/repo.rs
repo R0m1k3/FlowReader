@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use crate::models::{Article, ArticleFilter, Feed, FetchResult, NewArticle, User};
+use crate::models::{Article, ArticleFilter, Feed, FetchResult, Folder, NewArticle, User};
 use crate::text;
 
 type Result<T> = std::result::Result<T, sqlx::Error>;
@@ -147,7 +147,7 @@ pub async fn delete_expired_sessions(pool: &PgPool) -> Result<u64> {
 
 const FEED_COLUMNS: &str = "f.id, f.user_id, f.url, COALESCE(f.title, '') AS title, f.description,
     f.site_url, f.image_url, f.last_fetched_at, f.fetch_error, f.created_at, f.updated_at,
-    f.etag, f.last_modified, f.error_count";
+    f.etag, f.last_modified, f.error_count, f.folder_id";
 
 pub async fn create_feed(
     pool: &PgPool,
@@ -192,10 +192,13 @@ pub async fn feed_exists(pool: &PgPool, user_id: Uuid, url: &str) -> Result<bool
 }
 
 /// All feeds of a user with their unread counts (one aggregate over the
-/// partial unread index instead of a COUNT per feed).
+/// partial unread index instead of a COUNT per feed) and the date of their
+/// newest article (one index probe per feed).
 pub async fn feeds_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Feed>> {
     let q = format!(
-        "SELECT {FEED_COLUMNS}, COALESCE(u.unread, 0) AS unread_count
+        "SELECT {FEED_COLUMNS}, COALESCE(u.unread, 0) AS unread_count,
+                (SELECT MAX(la.sort_at) FROM articles la WHERE la.feed_id = f.id)
+                    AS last_article_at
          FROM feeds f
          LEFT JOIN (
              SELECT a.feed_id, COUNT(*) AS unread
@@ -216,13 +219,37 @@ pub async fn feeds_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Feed>> {
         .collect())
 }
 
-pub async fn rename_feed(pool: &PgPool, id: Uuid, title: &str) -> Result<()> {
-    sqlx::query("UPDATE feeds SET title = $2, updated_at = NOW() WHERE id = $1")
+/// Renames an owned feed and/or moves it to a folder (`Some(None)` takes it
+/// out of its folder). None when the feed is not the user's, or when the
+/// target folder is not theirs: nothing is written then.
+pub async fn update_feed(
+    pool: &PgPool,
+    id: Uuid,
+    user_id: Uuid,
+    title: Option<&str>,
+    folder: Option<Option<Uuid>>,
+) -> Result<Option<Feed>> {
+    let q = format!(
+        "WITH f AS (
+            UPDATE feeds SET
+                title      = COALESCE($3::text, title),
+                folder_id  = CASE WHEN $4 THEN $5::uuid ELSE folder_id END,
+                updated_at = NOW()
+            WHERE id = $1 AND user_id = $2
+              AND ($5::uuid IS NULL
+                   OR EXISTS (SELECT 1 FROM folders WHERE id = $5::uuid AND user_id = $2))
+            RETURNING *
+         ) SELECT {FEED_COLUMNS} FROM f"
+    );
+    Ok(sqlx::query_as::<_, Feed>(&q)
         .bind(id)
+        .bind(user_id)
         .bind(title)
-        .execute(pool)
-        .await?;
-    Ok(())
+        .bind(folder.is_some())
+        .bind(folder.flatten())
+        .fetch_optional(pool)
+        .await?
+        .map(Feed::normalize))
 }
 
 pub async fn delete_feed(pool: &PgPool, id: Uuid) -> Result<()> {
@@ -284,13 +311,85 @@ pub async fn save_fetch_result(pool: &PgPool, id: Uuid, r: &FetchResult) -> Resu
     Ok(())
 }
 
+// -------------------------------------------------------------- folders ---
+
+const FOLDER_COLUMNS: &str = "d.id, d.user_id, d.name, d.position,
+    (SELECT COUNT(*) FROM feeds ff WHERE ff.folder_id = d.id) AS feed_count";
+
+/// The user's folders, in display order.
+pub async fn folders_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Folder>> {
+    let q = format!(
+        "SELECT {FOLDER_COLUMNS} FROM folders d WHERE d.user_id = $1
+         ORDER BY d.position ASC, d.name ASC"
+    );
+    sqlx::query_as::<_, Folder>(&q)
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+}
+
+/// Creates a folder after the user's last one. A duplicate name is a
+/// unique-violation error.
+pub async fn create_folder(pool: &PgPool, user_id: Uuid, name: &str) -> Result<Folder> {
+    let q = format!(
+        "WITH d AS (
+            INSERT INTO folders (user_id, name, position)
+            SELECT $1, $2, COALESCE(MAX(position) + 1, 0) FROM folders WHERE user_id = $1
+            RETURNING *
+         ) SELECT {FOLDER_COLUMNS} FROM d"
+    );
+    sqlx::query_as::<_, Folder>(&q)
+        .bind(user_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+}
+
+/// Renames and/or moves an owned folder; None when it is not the user's.
+pub async fn update_folder(
+    pool: &PgPool,
+    id: Uuid,
+    user_id: Uuid,
+    name: Option<&str>,
+    position: Option<i32>,
+) -> Result<Option<Folder>> {
+    let q = format!(
+        "WITH d AS (
+            UPDATE folders SET name = COALESCE($3, name), position = COALESCE($4, position)
+            WHERE id = $1 AND user_id = $2
+            RETURNING *
+         ) SELECT {FOLDER_COLUMNS} FROM d"
+    );
+    sqlx::query_as::<_, Folder>(&q)
+        .bind(id)
+        .bind(user_id)
+        .bind(name)
+        .bind(position)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Deletes an owned folder (its feeds fall back to no folder); false when
+/// not found.
+pub async fn delete_folder(pool: &PgPool, id: Uuid, user_id: Uuid) -> Result<bool> {
+    Ok(
+        sqlx::query("DELETE FROM folders WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(user_id)
+            .execute(pool)
+            .await?
+            .rows_affected()
+            > 0,
+    )
+}
+
 // ------------------------------------------------------------- articles ---
 
 /// Light-weight columns for article lists: no full HTML, only an excerpt.
 const LIST_COLUMNS: &str = "a.id, a.feed_id, a.title, COALESCE(a.url, '') AS url,
     COALESCE(a.excerpt, '') AS excerpt, COALESCE(a.ai_summary, '') AS ai_summary,
     COALESCE(a.author, '') AS author, COALESCE(a.image_url, '') AS image_url,
-    a.published_at, a.sort_at, a.is_read, a.is_favorite, a.read_at, a.created_at,
+    a.published_at, a.sort_at, a.is_read, a.is_favorite, a.read_at, a.later_at, a.created_at,
     COALESCE(a.word_count, 0) AS word_count, COALESCE(f.title, '') AS feed_title";
 
 fn with_reading_time(mut a: Article) -> Article {
@@ -411,6 +510,9 @@ pub async fn list_articles(pool: &PgPool, f: &ArticleFilter) -> Result<Vec<Artic
     if f.favorites_only {
         qb.push(" AND a.is_favorite");
     }
+    if f.later_only {
+        qb.push(" AND a.later_at IS NOT NULL");
+    }
     if let Some(c) = f.cursor {
         qb.push(" AND (a.sort_at, a.id) < (")
             .push_bind(c.sort_at)
@@ -489,25 +591,81 @@ pub async fn toggle_favorite(pool: &PgPool, id: Uuid, user_id: Uuid) -> Result<O
     .await
 }
 
-pub async fn mark_feed_read(pool: &PgPool, feed_id: Uuid, user_id: Uuid) -> Result<u64> {
+/// Puts an owned article in the "Plus tard" queue or takes it out; false
+/// when not found. Saving it again keeps its original date.
+pub async fn set_later(pool: &PgPool, id: Uuid, user_id: Uuid, later: bool) -> Result<bool> {
     Ok(sqlx::query(
+        "UPDATE articles a
+         SET later_at = CASE WHEN $3 THEN COALESCE(a.later_at, NOW()) ELSE NULL END
+         FROM feeds f
+         WHERE a.id = $1 AND f.id = a.feed_id AND f.user_id = $2",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(later)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+pub async fn later_count(pool: &PgPool, user_id: Uuid) -> Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM articles a JOIN feeds f ON f.id = a.feed_id
+         WHERE f.user_id = $1 AND a.later_at IS NOT NULL",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// How many articles a bulk mark changed, and the `read_at` they all share
+/// (`NOW()` is fixed for the statement): the batch identity used by undo.
+/// The batch is None when nothing changed.
+pub type MarkBatch = (u64, Option<DateTime<Utc>>);
+
+async fn mark_batch(pool: &PgPool, update: &str, bind: &[Uuid]) -> Result<MarkBatch> {
+    let q = format!("WITH u AS ({update} RETURNING 1) SELECT COUNT(*), NOW() FROM u");
+    let mut query = sqlx::query_as::<_, (i64, DateTime<Utc>)>(&q);
+    for id in bind {
+        query = query.bind(*id);
+    }
+    let (count, at) = query.fetch_one(pool).await?;
+    Ok((count as u64, (count > 0).then_some(at)))
+}
+
+pub async fn mark_feed_read(pool: &PgPool, feed_id: Uuid, user_id: Uuid) -> Result<MarkBatch> {
+    mark_batch(
+        pool,
         "UPDATE articles a SET is_read = true, read_at = NOW()
          FROM feeds f
          WHERE a.feed_id = $1 AND f.id = a.feed_id AND f.user_id = $2 AND NOT a.is_read",
+        &[feed_id, user_id],
     )
-    .bind(feed_id)
-    .bind(user_id)
-    .execute(pool)
-    .await?
-    .rows_affected())
+    .await
 }
 
-pub async fn mark_all_read(pool: &PgPool, user_id: Uuid) -> Result<u64> {
-    Ok(sqlx::query(
+pub async fn mark_all_read(pool: &PgPool, user_id: Uuid) -> Result<MarkBatch> {
+    mark_batch(
+        pool,
         "UPDATE articles SET is_read = true, read_at = NOW()
          WHERE feed_id IN (SELECT id FROM feeds WHERE user_id = $1) AND NOT is_read",
+        &[user_id],
+    )
+    .await
+}
+
+/// Reverts one bulk mark: the user's articles still read with exactly that
+/// `read_at`. Articles read one by one since then have another `read_at`
+/// and stay read.
+pub async fn undo_mark_read(pool: &PgPool, user_id: Uuid, batch_at: DateTime<Utc>) -> Result<u64> {
+    Ok(sqlx::query(
+        "UPDATE articles a SET is_read = false, read_at = NULL
+         FROM feeds f
+         WHERE f.id = a.feed_id AND f.user_id = $1 AND a.read_at = $2 AND a.is_read",
     )
     .bind(user_id)
+    .bind(batch_at)
     .execute(pool)
     .await?
     .rows_affected())
@@ -676,6 +834,37 @@ mod tests {
             feeds_for_user(&pool, user).await.unwrap()[0].unread_count,
             2
         );
+
+        // last_article_at: newest sort_at of the feed, null for an empty feed.
+        let empty = create_feed(
+            &pool,
+            Uuid::new_v4(),
+            user,
+            &format!("https://{user}.example/empty"),
+            "U",
+            None,
+        )
+        .await
+        .unwrap();
+        let feeds = feeds_for_user(&pool, user).await.unwrap();
+        let newest = list_articles(
+            &pool,
+            &ArticleFilter {
+                user_id: user,
+                feed_id: Some(feed.id),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|a| a.sort_at)
+        .max();
+        assert!(newest.is_some());
+        let by_id = |id: Uuid| feeds.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(by_id(feed.id).last_article_at, newest);
+        assert_eq!(by_id(empty.id).last_article_at, None);
         assert_eq!(
             search_articles(&pool, user, "bonjour", 10, 0)
                 .await
@@ -685,5 +874,241 @@ mod tests {
         );
 
         delete_user(&pool, user).await.unwrap();
+    }
+
+    /// Contract C6, points 1 to 4: undo of bulk marks, the "Plus tard" queue
+    /// and folders.
+    #[tokio::test]
+    async fn undo_later_and_folders() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = crate::db::connect(&url).await.unwrap();
+        crate::db::migrate(&pool, std::path::Path::new("migrations"))
+            .await
+            .unwrap();
+
+        let now = Utc::now();
+        let user = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        for u in [user, other] {
+            create_user(&pool, u, &format!("{u}@test.example"), "x", now)
+                .await
+                .unwrap();
+        }
+        let feed_of = |u: Uuid, name: &'static str| {
+            let pool = pool.clone();
+            async move {
+                create_feed(
+                    &pool,
+                    Uuid::new_v4(),
+                    u,
+                    &format!("https://{u}.example/{name}"),
+                    name,
+                    None,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let feed_a = feed_of(user, "a").await;
+        let feed_b = feed_of(user, "b").await;
+        let foreign = feed_of(other, "x").await;
+        let item = |guid: &str, minutes: i64| NewArticle {
+            id: Uuid::new_v4(),
+            guid: guid.into(),
+            title: guid.into(),
+            url: None,
+            content: None,
+            summary: None,
+            excerpt: String::new(),
+            word_count: 0,
+            author: None,
+            image_url: None,
+            published_at: Some(now - chrono::Duration::minutes(minutes)),
+            created_at: now,
+        };
+        let a_items = vec![item("a1", 5), item("a2", 4), item("a3", 3)];
+        let b_items = vec![item("b1", 2), item("b2", 1)];
+        insert_articles(&pool, feed_a.id, &a_items).await.unwrap();
+        insert_articles(&pool, feed_b.id, &b_items).await.unwrap();
+        insert_articles(&pool, foreign.id, &[item("x1", 1)])
+            .await
+            .unwrap();
+        let unread = |u: Uuid, feed: Option<Uuid>| {
+            let pool = pool.clone();
+            async move {
+                list_articles(
+                    &pool,
+                    &ArticleFilter {
+                        user_id: u,
+                        feed_id: feed,
+                        unread_only: true,
+                        limit: 100,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .len()
+            }
+        };
+
+        // 1. Mark all read, then undo with the returned batch; an article read
+        // individually in between stays read.
+        let (count, batch) = mark_all_read(&pool, user).await.unwrap();
+        assert_eq!(count, 5);
+        let batch = batch.unwrap();
+        assert_eq!(unread(user, None).await, 0);
+        assert_eq!(unread(other, None).await, 1);
+        assert!(set_read(&pool, a_items[0].id, user, true).await.unwrap());
+        // Another user's undo with the same batch changes nothing.
+        assert_eq!(undo_mark_read(&pool, other, batch).await.unwrap(), 0);
+        assert_eq!(undo_mark_read(&pool, user, batch).await.unwrap(), 4);
+        assert_eq!(unread(user, None).await, 4);
+        let a0 = article_for_user(&pool, a_items[0].id, user)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(a0.is_read);
+        // Nothing left to mark: no batch.
+        assert_eq!(mark_all_read(&pool, other).await.unwrap().0, 1);
+        assert_eq!(mark_all_read(&pool, other).await.unwrap(), (0, None));
+
+        // 2. A per-feed mark, undone, restores only that feed's articles.
+        let (count, batch) = mark_feed_read(&pool, feed_b.id, user).await.unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(unread(user, Some(feed_b.id)).await, 0);
+        set_read(&pool, a_items[1].id, user, true).await.unwrap();
+        assert_eq!(
+            undo_mark_read(&pool, user, batch.unwrap()).await.unwrap(),
+            2
+        );
+        assert_eq!(unread(user, Some(feed_b.id)).await, 2);
+        assert_eq!(unread(user, Some(feed_a.id)).await, 1);
+
+        // 3. Later: set, list order and cursor, count, clear; another user's
+        // article is untouched.
+        for a in [&a_items[0], &b_items[1], &a_items[2]] {
+            assert!(set_later(&pool, a.id, user, true).await.unwrap());
+        }
+        assert_eq!(later_count(&pool, user).await.unwrap(), 3);
+        let mut f = ArticleFilter {
+            user_id: user,
+            later_only: true,
+            limit: 2,
+            ..Default::default()
+        };
+        let page1 = list_articles(&pool, &f).await.unwrap();
+        assert_eq!(
+            page1.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(),
+            ["b2", "a3"]
+        );
+        assert!(page1.iter().all(|a| a.later_at.is_some()));
+        let last = page1.last().unwrap();
+        f.cursor = Some(crate::models::ArticleCursor {
+            sort_at: last.sort_at,
+            id: last.id,
+        });
+        let page2 = list_articles(&pool, &f).await.unwrap();
+        assert_eq!(
+            page2.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(),
+            ["a1"]
+        );
+        // Read articles stay in the queue; `unread` filters them out.
+        f.cursor = None;
+        f.limit = 10;
+        f.unread_only = true;
+        assert_eq!(list_articles(&pool, &f).await.unwrap().len(), 2);
+        assert!(set_later(&pool, b_items[1].id, user, false).await.unwrap());
+        assert_eq!(later_count(&pool, user).await.unwrap(), 2);
+        let foreign_article = list_articles(
+            &pool,
+            &ArticleFilter {
+                user_id: other,
+                limit: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()[0]
+            .id;
+        assert!(!set_later(&pool, foreign_article, user, true).await.unwrap());
+        assert_eq!(later_count(&pool, other).await.unwrap(), 0);
+
+        // 4. Folders: create, duplicate, rename, delete; another user's folder
+        // can't be assigned.
+        let tech = create_folder(&pool, user, "Tech").await.unwrap();
+        assert_eq!(tech.user_id, user);
+        let news = create_folder(&pool, user, "Actu").await.unwrap();
+        assert_eq!(news.position, tech.position + 1);
+        let dup = create_folder(&pool, user, "Tech").await.unwrap_err();
+        assert!(matches!(&dup, sqlx::Error::Database(db) if db.is_unique_violation()));
+        let renamed = update_folder(&pool, tech.id, user, Some("Technique"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renamed.name, "Technique");
+        assert!(update_folder(&pool, tech.id, other, Some("x"), None)
+            .await
+            .unwrap()
+            .is_none());
+        let moved = update_feed(&pool, feed_a.id, user, None, Some(Some(tech.id)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.folder_id, Some(tech.id));
+        assert_eq!(moved.title, "a");
+        let folders = folders_for_user(&pool, user).await.unwrap();
+        assert_eq!(
+            folders
+                .iter()
+                .map(|d| (d.name.as_str(), d.feed_count))
+                .collect::<Vec<_>>(),
+            [("Technique", 1), ("Actu", 0)]
+        );
+        // Title only: the folder is kept.
+        let renamed_feed = update_feed(&pool, feed_a.id, user, Some("A"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (renamed_feed.title.as_str(), renamed_feed.folder_id),
+            ("A", Some(tech.id))
+        );
+        let theirs = create_folder(&pool, other, "Tech").await.unwrap();
+        assert!(
+            update_feed(&pool, feed_b.id, user, None, Some(Some(theirs.id)))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(update_feed(&pool, foreign.id, user, Some("x"), None)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!delete_folder(&pool, tech.id, other).await.unwrap());
+        assert!(delete_folder(&pool, tech.id, user).await.unwrap());
+        assert_eq!(
+            feed_by_id(&pool, feed_a.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .folder_id,
+            None
+        );
+        let cleared = update_feed(&pool, feed_b.id, user, None, Some(Some(news.id)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.folder_id, Some(news.id));
+        let cleared = update_feed(&pool, feed_b.id, user, None, Some(None))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.folder_id, None);
+
+        delete_user(&pool, user).await.unwrap();
+        delete_user(&pool, other).await.unwrap();
     }
 }

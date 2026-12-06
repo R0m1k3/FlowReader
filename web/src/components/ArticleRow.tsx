@@ -3,6 +3,7 @@ import { useSwipeable } from 'react-swipeable';
 import type { Article } from '../api/articles';
 import { formatRelative, readingTimeLabel } from '../lib/format';
 import { FeedAvatar } from './FeedAvatar';
+import { FeedCoverFallback } from './FeedCoverFallback';
 import { Icon } from './Icon';
 import { summaryText } from '../lib/summary';
 
@@ -15,25 +16,32 @@ interface ArticleRowProps {
     onOpen: (article: Article) => void;
     onToggleRead: (article: Article) => void;
     onToggleFavorite: (article: Article) => void;
+    /** "Plus tard" queue; the button is hidden without it. */
+    onToggleLater?: (article: Article) => void;
 }
 
 const SWIPE_MAX = 112;
 const SWIPE_TRIGGER = 88;
 
+/** 56×42 thumbnail. None without an image; the feed cover when the image fails. */
 function Thumb({ article }: { article: Article }) {
     const [failed, setFailed] = useState(false);
     const [loaded, setLoaded] = useState(false);
-    if (!article.image_url || failed) return null;
+    if (!article.image_url) return null;
+    const box = `shrink-0 mt-[22px] w-[var(--thumb-w)] h-[var(--thumb-h)] rounded-[10px] overflow-hidden bg-carbon-dark ${article.is_read ? 'opacity-70' : ''}`;
+    if (failed) {
+        return <FeedCoverFallback variant="thumb" feedId={article.feed_id} feedTitle={article.feed_title} title={article.title} className={box} />;
+    }
     return (
-        <span className={`shrink-0 w-[76px] h-[76px] md:w-16 md:h-16 rounded-xl overflow-hidden bg-carbon-dark ${article.is_read ? 'opacity-70' : ''}`}>
+        <span className={box}>
             <img
                 src={article.image_url}
                 alt=""
                 loading="lazy"
                 decoding="async"
                 referrerPolicy="no-referrer"
-                width={152}
-                height={152}
+                width={112}
+                height={84}
                 className={`w-full h-full object-cover transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
                 onLoad={() => setLoaded(true)}
                 onError={() => setFailed(true)}
@@ -43,11 +51,12 @@ function Thumb({ article }: { article: Article }) {
 }
 
 /**
- * One article in the list: source, title, summary hint and a square thumbnail.
+ * One dense article row (≤ 120 px): source line, two-line title, one-line
+ * excerpt (desktop), meta line and a 56×42 thumbnail.
  * Touch swipe → marks read / unread, ← toggles favorite; the action shows
  * behind the row while dragging.
  */
-function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onToggleFavorite }: ArticleRowProps) {
+function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onToggleFavorite, onToggleLater }: ArticleRowProps) {
     const [offset, setOffset] = useState(0);
 
     const swipe = useSwipeable({
@@ -67,6 +76,7 @@ function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onTogg
     const unread = !article.is_read;
     const date = article.published_at || article.created_at;
     const armed = Math.abs(offset) > SWIPE_TRIGGER;
+    const excerpt = article.ai_summary ? summaryText(article.ai_summary) : article.excerpt?.trim();
 
     return (
         <div className="relative cv-row border-b border-line overflow-hidden" data-index={index}>
@@ -87,18 +97,20 @@ function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onTogg
 
             <article
                 {...swipe}
-                className={`group relative flex items-start gap-3 pl-3 pr-4 py-3.5 transition-colors ${
-                    selected ? 'bg-select' : 'bg-carbon-light hover:bg-carbon'
+                className={`group relative flex items-start gap-3.5 pl-[30px] pr-4 py-[var(--row-py)] transition-colors ${
+                    selected ? 'bg-select' : 'bg-carbon-light hover:bg-carbon focus-within:bg-carbon'
                 }`}
                 style={{
                     transform: offset ? `translateX(${offset}px)` : undefined,
                     transition: offset ? 'none' : 'transform 0.3s cubic-bezier(0.2,0.8,0.2,1), background-color 0.15s',
                 }}
             >
-                <span aria-hidden="true" className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${unread ? 'bg-nature' : ''}`} />
+                {selected && <span aria-hidden="true" className="absolute left-0 inset-y-0 w-[3px] bg-nature" />}
+                {/* Unread dot, centred on the first title line (8 + 16 + 2 + (21.76 - 8) / 2) */}
+                {unread && <span aria-hidden="true" className="absolute left-[13px] top-[33px] w-2 h-2 rounded-full bg-nature" />}
 
-                <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-                    <p className="flex items-center gap-1.5 text-xs text-paper-muted min-w-0">
+                <div className="flex-1 min-w-0 flex flex-col">
+                    <p className="flex items-center gap-1.5 h-4 text-[13px] leading-4 text-paper-muted min-w-0 whitespace-nowrap">
                         <FeedAvatar id={article.feed_id} title={article.feed_title} size={16} />
                         <span className="font-semibold text-paper-white truncate">{article.feed_title || 'Journal'}</span>
                         <span aria-hidden="true">·</span>
@@ -106,53 +118,69 @@ function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onTogg
                     </p>
 
                     <h2
-                        className={`font-serif text-[17px] max-md:text-[18px] leading-[1.28] line-clamp-3 text-pretty ${
+                        className={`mt-0.5 font-serif text-[17px] leading-[1.28] tracking-[-0.005em] text-pretty ${
                             unread ? 'font-semibold text-paper-white' : 'font-medium text-paper-muted'
                         }`}
                     >
-                        {/* Stretched button: the whole row opens the article and is keyboard-focusable. */}
+                        {/* Stretched button: the whole row opens the article and is keyboard-focusable.
+                            The clamp sits on the inner span: a button is an atomic inline-block, so a
+                            clamp on the heading would never cut the text inside it. */}
                         <button
                             type="button"
                             onClick={() => onOpen(article)}
                             aria-current={selected || undefined}
-                            className="text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+                            className="block w-full text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
                         >
                             {unread && <span className="sr-only">Non lu : </span>}
-                            {article.title}
+                            <span className="clamp-title">{article.title}</span>
                         </button>
                     </h2>
 
-                    {(article.ai_summary || article.excerpt) && (
-                        <p className="hidden md:block text-[13px] leading-[1.45] text-paper-muted line-clamp-2">{article.ai_summary ? summaryText(article.ai_summary) : article.excerpt}</p>
-                    )}
+                    {excerpt && <p className="hidden md:block mt-0.5 text-[13px] leading-[17px] text-paper-muted clamp-excerpt">{excerpt}</p>}
 
-                    <p className="flex items-center gap-2 text-xs text-paper-muted">
+                    <p className="mt-1 flex items-center gap-2.5 h-[18px] text-xs text-paper-muted whitespace-nowrap overflow-hidden">
                         {article.ai_summary && (
-                            <span className="chip !py-0.5 !px-2 !text-[11px]">
+                            <span className="chip !h-[18px] !py-0 !px-2 !text-[11px] !gap-1">
                                 <Icon name="sparkle" size={12} strokeWidth={2} />
                                 Résumé IA
                             </span>
                         )}
                         <span>{readingTimeLabel(article.reading_time)}</span>
-                        {article.is_favorite && <Icon name="star" size={14} filled className="text-earth" label="Favori" />}
+                        {article.later_at && (
+                            <Icon name="clock" size={14} className="text-nature md:group-hover:invisible md:group-focus-within:invisible" label="Plus tard" />
+                        )}
+                        {article.is_favorite && (
+                            <Icon name="star" size={14} filled className="text-earth md:group-hover:invisible md:group-focus-within:invisible" label="Favori" />
+                        )}
                     </p>
                 </div>
 
                 <Thumb article={article} />
 
-                {/* Desktop quick actions, shown on hover / focus */}
-                <div className="hidden md:flex absolute right-3 bottom-2 z-10 items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity bg-carbon-light/95 rounded-xl shadow-[var(--shadow-soft)]">
+                {/* Desktop quick actions, shown on hover / keyboard focus */}
+                <div className="hidden md:flex absolute right-2 bottom-0.5 z-10 items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity bg-carbon rounded-xl">
                     <button
                         onClick={() => onToggleRead(article)}
-                        className="tool-btn !w-9 !h-9"
+                        className="tool-btn hover:!text-nature"
                         title={article.is_read ? 'Marquer comme non lu (m)' : 'Marquer comme lu (m)'}
                         aria-label={article.is_read ? 'Marquer comme non lu' : 'Marquer comme lu'}
                     >
                         <Icon name="check" size={17} />
                     </button>
+                    {onToggleLater && (
+                        <button
+                            onClick={() => onToggleLater(article)}
+                            className={`tool-btn ${article.later_at ? '!text-nature' : 'hover:!text-nature'}`}
+                            title={article.later_at ? 'Retirer de « Plus tard »' : 'Garder pour plus tard'}
+                            aria-label="Plus tard"
+                            aria-pressed={!!article.later_at}
+                        >
+                            <Icon name="clock" size={17} strokeWidth={article.later_at ? 2.4 : 1.8} />
+                        </button>
+                    )}
                     <button
                         onClick={() => onToggleFavorite(article)}
-                        className={`tool-btn !w-9 !h-9 ${article.is_favorite ? '!text-earth' : ''}`}
+                        className={`tool-btn ${article.is_favorite ? '!text-earth' : 'hover:!text-nature'}`}
                         title={article.is_favorite ? 'Retirer des favoris (s)' : 'Ajouter aux favoris (s)'}
                         aria-label="Favori"
                         aria-pressed={article.is_favorite}

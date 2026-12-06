@@ -12,10 +12,10 @@ use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -325,6 +325,31 @@ pub async fn refresh_feeds(
     (StatusCode::ACCEPTED, Json(json!({ "message": message }))).into_response()
 }
 
+/// Refetches one feed now (explicit retry: no cooldown). The user gets the
+/// usual `refresh_done` event once the fetch is over, whatever its outcome.
+pub async fn refresh_feed(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> Response {
+    let feed = match owned_feed(&state, &user, &id, "refresh").await {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    let fetcher = state.fetcher.clone();
+    let hub = state.hub.clone();
+    let user_id = user.id;
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(60), fetcher.fetch_feed(feed.id)).await;
+        hub.send_to_user(user_id, "refresh_done", json!({ "count": 1 }));
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "message": "Refresh started" })),
+    )
+        .into_response()
+}
+
 /// Loads a feed and checks ownership.
 async fn owned_feed(
     state: &State,
@@ -371,10 +396,23 @@ pub async fn delete_feed(
     }
 }
 
+/// Tells a missing field (outer None) from an explicit null (`Some(None)`).
+fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// `PATCH /feeds/{id}`: a missing field is left unchanged; `"folder_id": null`
+/// takes the feed out of its folder.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct UpdateFeed {
-    title: String,
+    title: Option<String>,
+    #[serde(deserialize_with = "double_option")]
+    folder_id: Option<Option<Uuid>>,
 }
 
 pub async fn update_feed(
@@ -391,20 +429,143 @@ pub async fn update_feed(
         Ok(r) => r,
         Err(e) => return e,
     };
-    if req.title.is_empty() {
-        return error(StatusCode::BAD_REQUEST, "Title is required");
+    if req.title.is_none() && req.folder_id.is_none() {
+        return error(StatusCode::BAD_REQUEST, "Nothing to update");
     }
-    let title = text::truncate_chars(req.title.trim(), 512).to_string();
-    let mut feed = match owned_feed(&state, &user, &id, "update").await {
+    let title = match req.title.as_deref().map(str::trim) {
+        Some("") => return error(StatusCode::BAD_REQUEST, "Title is required"),
+        Some(t) => Some(text::truncate_chars(t, 512).to_string()),
+        None => None,
+    };
+    let feed = match owned_feed(&state, &user, &id, "update").await {
         Ok(f) => f,
         Err(e) => return e,
     };
-    if let Err(e) = repo::rename_feed(&state.pool, feed.id, &title).await {
-        return internal("updating feed", e, "Failed to update feed");
+    // The feed is the user's: no row means the folder is not.
+    match repo::update_feed(
+        &state.pool,
+        feed.id,
+        user.id,
+        title.as_deref(),
+        req.folder_id,
+    )
+    .await
+    {
+        Ok(Some(f)) => ok(f),
+        Ok(None) => error(StatusCode::NOT_FOUND, "Folder not found"),
+        Err(e) => internal("updating feed", e, "Failed to update feed"),
     }
-    feed.title = title;
-    feed.updated_at = Utc::now();
-    ok(feed)
+}
+
+// -------------------------------------------------------------- folders ---
+
+const MAX_FOLDER_NAME: usize = 120;
+
+/// Trimmed folder name of 1 to 120 characters.
+fn folder_name(raw: &str) -> Result<&str, Response> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > MAX_FOLDER_NAME {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Folder name must be 1 to 120 characters",
+        ));
+    }
+    Ok(name)
+}
+
+fn folder_write_error(context: &str, e: sqlx::Error) -> Response {
+    match &e {
+        sqlx::Error::Database(db) if db.is_unique_violation() => {
+            error(StatusCode::CONFLICT, "Folder already exists")
+        }
+        _ => internal(context, e, "Failed to save folder"),
+    }
+}
+
+pub async fn list_folders(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+) -> Response {
+    match repo::folders_for_user(&state.pool, user.id).await {
+        Ok(folders) => ok(folders),
+        Err(e) => internal("listing folders", e, "Failed to get folders"),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct CreateFolder {
+    name: String,
+}
+
+pub async fn create_folder(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+    body: Bytes,
+) -> Response {
+    let req: CreateFolder = match parse_body(&body) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let name = match folder_name(&req.name) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    match repo::create_folder(&state.pool, user.id, name).await {
+        Ok(folder) => (StatusCode::CREATED, Json(folder)).into_response(),
+        Err(e) => folder_write_error("creating folder", e),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct UpdateFolder {
+    name: Option<String>,
+    position: Option<i32>,
+}
+
+pub async fn update_folder(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let id = match parse_id(&id, "folder") {
+        Ok(id) => id,
+        Err(e) => return e,
+    };
+    let req: UpdateFolder = match parse_body(&body) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    if req.name.is_none() && req.position.is_none() {
+        return error(StatusCode::BAD_REQUEST, "Nothing to update");
+    }
+    let name = match req.name.as_deref().map(folder_name).transpose() {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    match repo::update_folder(&state.pool, id, user.id, name, req.position).await {
+        Ok(Some(folder)) => ok(folder),
+        Ok(None) => error(StatusCode::NOT_FOUND, "Folder not found"),
+        Err(e) => folder_write_error("updating folder", e),
+    }
+}
+
+pub async fn delete_folder(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> Response {
+    let id = match parse_id(&id, "folder") {
+        Ok(id) => id,
+        Err(e) => return e,
+    };
+    match repo::delete_folder(&state.pool, id, user.id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => error(StatusCode::NOT_FOUND, "Folder not found"),
+        Err(e) => internal("deleting folder", e, "Failed to delete folder"),
+    }
 }
 
 pub async fn import_opml(
@@ -604,6 +765,61 @@ pub async fn list_favorites(
     .await
 }
 
+pub async fn list_later(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+    Query(q): Query<ListQuery>,
+) -> Response {
+    list(
+        &state,
+        &user,
+        &q,
+        ArticleFilter {
+            later_only: true,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn later_count(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+) -> Response {
+    match repo::later_count(&state.pool, user.id).await {
+        Ok(count) => ok(json!({ "count": count })),
+        Err(e) => internal("counting later", e, "Failed to count articles"),
+    }
+}
+
+async fn set_later(state: State, user: User, id: String, later: bool) -> Response {
+    let id = match parse_id(&id, "article") {
+        Ok(id) => id,
+        Err(e) => return e,
+    };
+    match repo::set_later(&state.pool, id, user.id, later).await {
+        Ok(true) => ok(json!({ "is_later": later })),
+        Ok(false) => error(StatusCode::NOT_FOUND, "Article not found"),
+        Err(e) => internal("setting later", e, "Failed to update article"),
+    }
+}
+
+pub async fn add_later(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> Response {
+    set_later(state, user, id, true).await
+}
+
+pub async fn remove_later(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> Response {
+    set_later(state, user, id, false).await
+}
+
 pub async fn list_feed_articles(
     AxState(state): AxState<State>,
     Extension(user): Extension<User>,
@@ -750,7 +966,7 @@ pub async fn mark_feed_read(
         Err(e) => return e,
     };
     match repo::mark_feed_read(&state.pool, feed_id, user.id).await {
-        Ok(n) => {
+        Ok((n, batch)) => {
             if n > 0 {
                 state.hub.send_to_user(
                     user.id,
@@ -758,7 +974,7 @@ pub async fn mark_feed_read(
                     json!({ "feed_id": feed_id }),
                 );
             }
-            ok(json!({ "message": "All articles marked as read", "count": n }))
+            marked(n, batch)
         }
         Err(e) => internal("marking feed read", e, "Failed to mark all as read"),
     }
@@ -769,15 +985,62 @@ pub async fn mark_all_read(
     Extension(user): Extension<User>,
 ) -> Response {
     match repo::mark_all_read(&state.pool, user.id).await {
+        Ok((n, batch)) => {
+            if n > 0 {
+                state
+                    .hub
+                    .send_to_user(user.id, "articles_bulk_read", json!({}));
+            }
+            marked(n, batch)
+        }
+        Err(e) => internal("marking all read", e, "Failed to mark all as read"),
+    }
+}
+
+/// Response of a bulk mark: `batch_at` identifies it for undo (null when
+/// nothing changed).
+fn marked(count: u64, batch: Option<DateTime<Utc>>) -> Response {
+    ok(json!({
+        "message": "All articles marked as read",
+        "count": count,
+        "batch_at": batch.map(|t| t.to_rfc3339_opts(SecondsFormat::Micros, true)),
+    }))
+}
+
+/// How long a bulk mark can be undone.
+const UNDO_WINDOW: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+
+#[derive(Deserialize)]
+pub struct UndoMark {
+    batch_at: String,
+}
+
+pub async fn undo_mark_read(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+    body: Bytes,
+) -> Response {
+    let req: UndoMark = match parse_body(&body) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let Ok(batch_at) = DateTime::parse_from_rfc3339(&req.batch_at) else {
+        return error(StatusCode::BAD_REQUEST, "Invalid batch_at");
+    };
+    let batch_at = batch_at.with_timezone(&Utc);
+    if batch_at < Utc::now() - UNDO_WINDOW {
+        return error(StatusCode::GONE, "Undo window expired");
+    }
+    match repo::undo_mark_read(&state.pool, user.id, batch_at).await {
         Ok(n) => {
             if n > 0 {
                 state
                     .hub
                     .send_to_user(user.id, "articles_bulk_read", json!({}));
             }
-            ok(json!({ "message": "All articles marked as read", "count": n }))
+            ok(json!({ "count": n }))
         }
-        Err(e) => internal("marking all read", e, "Failed to mark all as read"),
+        Err(e) => internal("undoing mark read", e, "Failed to undo"),
     }
 }
 
