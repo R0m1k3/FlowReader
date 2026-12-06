@@ -953,11 +953,19 @@ function FolderPicker({ feed }: { feed: Feed }) {
         },
     });
 
+    const createFolder = () => {
+        const trimmed = name.trim();
+        if (!trimmed || create.isPending) return;
+        create.mutate(trimmed);
+    };
     const submit = (e: React.FormEvent) => {
         e.preventDefault();
-        const trimmed = name.trim();
-        if (!trimmed) return;
-        create.mutate(trimmed);
+        createFolder();
+    };
+    const cancel = () => {
+        setCreating(false);
+        setName('');
+        setError('');
     };
 
     return (
@@ -994,9 +1002,14 @@ function FolderPicker({ feed }: { feed: Feed }) {
                         maxLength={120}
                         onChange={(e) => setName(e.target.value)}
                         onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
+                            // Handled here: implicit submission is skipped while "Créer" is disabled.
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                                 e.preventDefault();
-                                setCreating(false);
+                                createFolder();
+                            } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                cancel();
                             }
                         }}
                         placeholder="Nom du dossier"
@@ -1005,7 +1018,7 @@ function FolderPicker({ feed }: { feed: Feed }) {
                     <button type="submit" disabled={!name.trim() || create.isPending} className={`${smallBtn} bg-nature text-on-nature hover:bg-nature-light`}>
                         Créer
                     </button>
-                    <button type="button" onClick={() => setCreating(false)} className={`${smallBtn} text-paper-white hover:bg-carbon-dark`}>
+                    <button type="button" onClick={cancel} className={`${smallBtn} text-paper-white hover:bg-carbon-dark`}>
                         Annuler
                     </button>
                 </form>
