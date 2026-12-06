@@ -86,6 +86,7 @@ pub fn router(state: State) -> Router {
         )
         .route("/feeds/{id}/articles", get(api::list_feed_articles))
         .route("/feeds/{id}/read-all", post(api::mark_feed_read))
+        .route("/feeds/{id}/refresh", post(api::refresh_feed))
         .route("/articles", get(api::list_articles))
         .route("/articles/", get(api::list_articles))
         .route("/articles/search", get(api::search_articles))

@@ -12,6 +12,8 @@ import { FeedAvatar } from '../FeedAvatar';
 import { Icon } from '../Icon';
 import { ReaderSettings } from './ReaderSettings';
 import { AiSummary } from './AiSummary';
+import { Toc } from './Toc';
+import { tocEntries } from './tocEntries';
 
 interface ReaderProps {
     /** The list item being read (title, image… shown instantly while the body loads). */
@@ -33,6 +35,15 @@ interface ReaderProps {
 }
 
 const MEASURES = { narrow: '58ch', medium: '66ch', wide: '76ch' } as const;
+
+// 40px icon buttons whose hit area still reaches 44px (2px into the 4px gaps).
+const TOOL = 'tool-btn !w-10 !h-10 !text-paper-white relative before:absolute before:-inset-0.5 before:content-[\'\']';
+
+/** Minutes left: reading time × what remains, rounded up; none near the end. */
+function remainingMinutes(readingTime: number | undefined, progress: number) {
+    if (!readingTime || progress > 0.98) return null;
+    return Math.max(1, Math.ceil(readingTime * (1 - progress)));
+}
 const FONTS = {
     serif: 'var(--font-reading)',
     sans: 'var(--font-sans)',
@@ -71,9 +82,12 @@ export function Reader({
 
     const scrollRef = useRef<HTMLDivElement>(null);
     const progressRef = useRef<HTMLDivElement>(null);
+    const contentRef = useRef<HTMLDivElement>(null);
     const titleRef = useRef<HTMLHeadingElement>(null);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [imgFailed, setImgFailed] = useState(false);
+    // Only the rounded minutes live in state: scrolling re-renders once a minute at most.
+    const [remaining, setRemaining] = useState<number | null>(() => remainingMinutes(listArticle.reading_time, 0));
 
     const { data: detail, isError, refetch } = useQuery({
         queryKey: ['article', listArticle.id],
@@ -114,7 +128,11 @@ export function Reader({
         };
     }, [overlay]);
 
-    // Reading progress without React re-renders.
+    const toc = useMemo(() => (detail ? tocEntries(html) : []), [detail, html]);
+    const readingTime = listArticle.reading_time;
+    const hasToc = toc.length > 0;
+
+    // Reading progress: the bar is updated directly, without React re-renders.
     useEffect(() => {
         const el = scrollRef.current;
         if (!el) return;
@@ -122,8 +140,13 @@ export function Reader({
         const update = () => {
             frame = 0;
             const max = el.scrollHeight - el.clientHeight;
-            const ratio = max > 0 ? Math.min(1, el.scrollTop / max) : 1;
-            if (progressRef.current) progressRef.current.style.transform = `scaleX(${ratio})`;
+            const ratio = max > 0 ? Math.min(1, Math.max(0, el.scrollTop / max)) : 1;
+            const bar = progressRef.current;
+            if (bar) {
+                bar.style.width = `${ratio * 100}%`;
+                bar.parentElement?.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+            }
+            setRemaining(remainingMinutes(readingTime, ratio));
         };
         const onScroll = () => {
             if (!frame) frame = requestAnimationFrame(update);
@@ -134,7 +157,7 @@ export function Reader({
             el.removeEventListener('scroll', onScroll);
             cancelAnimationFrame(frame);
         };
-    }, [html]);
+    }, [html, readingTime]);
 
     const openOriginal = useCallback(() => {
         if (listArticle.url) window.open(listArticle.url, '_blank', 'noopener,noreferrer');
@@ -247,14 +270,14 @@ export function Reader({
                 aria-labelledby="reader-title"
                 className={
                     overlay
-                        ? 'relative mx-auto w-full max-w-3xl min-h-full md:min-h-0 md:my-10 bg-carbon-light md:rounded-3xl md:shadow-[var(--shadow-float)] overflow-clip animate-rise flex flex-col'
+                        ? `relative mx-auto w-full max-w-3xl ${hasToc ? 'xl:max-w-[calc(48rem+232px)]' : ''} min-h-full md:min-h-0 md:my-10 bg-carbon-light md:rounded-3xl md:shadow-[var(--shadow-float)] overflow-clip animate-rise flex flex-col`
                         : 'min-h-full flex flex-col'
                 }
                 style={style}
             >
                 {/* Toolbar */}
                 <div className={`sticky top-0 z-20 bg-carbon-light/95 backdrop-blur border-b border-line ${overlay ? 'pt-safe md:pt-0' : ''}`}>
-                    <div className="flex items-center gap-0.5 h-[52px] md:h-[60px] pl-1 pr-1.5 md:px-3">
+                    <div className="flex items-center gap-1 h-[52px] md:h-[60px] pl-1 pr-1.5 md:px-3">
                         <button
                             onClick={onClose}
                             className="md:hidden inline-flex items-center gap-0.5 min-h-11 pl-1 pr-2.5 rounded-full text-nature text-base font-semibold max-w-[45%]"
@@ -262,20 +285,28 @@ export function Reader({
                             <Icon name="chevronLeft" size={24} strokeWidth={2} />
                             <span className="truncate">{backLabel}</span>
                         </button>
-                        <div className="hidden md:flex items-center">
-                            <button onClick={onPrev} disabled={!hasPrev || !onPrev} className="tool-btn !text-paper-white" aria-label="Article précédent" title="Article précédent (k)">
-                                <Icon name="chevronUp" size={20} strokeWidth={2} />
+                        <div className="hidden md:flex items-center gap-1">
+                            <button onClick={onPrev} disabled={!hasPrev || !onPrev} className={TOOL} aria-label="Article précédent" title="Article précédent (k)">
+                                <Icon name="chevronLeft" size={20} strokeWidth={2} />
                             </button>
-                            <button onClick={onNext} disabled={!onNext} className="tool-btn !text-paper-white" aria-label="Article suivant" title="Article suivant (j)">
-                                <Icon name="chevronDown" size={20} strokeWidth={2} />
+                            <button onClick={onNext} disabled={!onNext} className={TOOL} aria-label="Article suivant" title="Article suivant (j)">
+                                <Icon name="chevronRight" size={20} strokeWidth={2} />
                             </button>
                         </div>
-                        <span className="flex-1 min-w-0 text-center md:text-left md:pl-2 text-xs text-paper-muted tabular-nums truncate">{position}</span>
+                        <span className="flex-1 min-w-0 flex items-center justify-center md:justify-start gap-3 md:pl-2 text-xs text-paper-muted tabular-nums">
+                            {position && <span className="truncate">{position}</span>}
+                            {remaining !== null && (
+                                <span className="hidden md:inline-flex items-center gap-1 truncate">
+                                    <Icon name="clock" size={14} />
+                                    ~{remaining} min restante{remaining > 1 ? 's' : ''}
+                                </span>
+                            )}
+                        </span>
 
                         <div className="relative">
                             <button
                                 onClick={() => setSettingsOpen((o) => !o)}
-                                className="tool-btn !text-paper-white font-serif !text-lg font-semibold"
+                                className={`${TOOL} font-serif !text-lg font-semibold`}
                                 aria-expanded={settingsOpen}
                                 aria-label="Réglages de lecture"
                                 title="Taille, police, thème"
@@ -284,116 +315,138 @@ export function Reader({
                             </button>
                             {settingsOpen && <ReaderSettings onClose={() => setSettingsOpen(false)} />}
                         </div>
-                        <div className="hidden md:flex items-center gap-0.5">
-                            {favButton('tool-btn !text-paper-white', 19)}
-                            <ShareButton article={article} className="tool-btn !text-paper-white" />
+                        <div className="hidden md:flex items-center gap-1">
+                            {favButton(TOOL, 19)}
+                            <ShareButton article={article} className={TOOL} />
                             {listArticle.url && (
                                 <a
                                     href={listArticle.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     title="Ouvrir l’original (v)"
-                                    className="ml-1.5 hidden lg:inline-flex items-center gap-2 min-h-10 px-3.5 rounded-full border border-line text-[13px] font-semibold text-paper-white hover:border-nature/50 transition-colors"
+                                    aria-label="Ouvrir l’original (nouvel onglet)"
+                                    className={TOOL}
                                 >
-                                    Ouvrir l’original
-                                    <Icon name="external" size={15} strokeWidth={1.9} />
+                                    <Icon name="external" size={19} />
                                 </a>
                             )}
-                            <button onClick={onClose} className="tool-btn ml-1" aria-label="Fermer l’article" title="Fermer (Échap)">
+                            <button onClick={onClose} className={TOOL} aria-label="Fermer l’article" title="Fermer (Échap)">
                                 <Icon name="close" size={20} strokeWidth={2} />
                             </button>
                         </div>
                     </div>
-                    <div className="h-0.5">
-                        <div ref={progressRef} className="h-full bg-nature origin-left" style={{ transform: 'scaleX(0)' }} aria-hidden="true" />
+                    <div
+                        className="h-[3px] bg-carbon-dark"
+                        role="progressbar"
+                        aria-label="Progression de lecture"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={0}
+                    >
+                        <div ref={progressRef} className="h-full bg-nature rounded-r-[3px]" style={{ width: 0 }} />
                     </div>
                 </div>
 
-                <div className="w-full px-5 md:px-8 pt-6 md:pt-10 pb-10 mx-auto" style={{ maxWidth: `calc(${MEASURES[width]} + 4rem)` }}>
-                    <header>
-                        <p className="flex items-center gap-2 flex-wrap text-[13px] text-paper-muted">
-                            <FeedAvatar id={listArticle.feed_id} title={listArticle.feed_title} />
-                            <span className="font-semibold text-nature">{listArticle.feed_title || 'Article'}</span>
-                            <span aria-hidden="true">·</span>
-                            <time dateTime={date}>{formatLong(date)}</time>
-                            <span aria-hidden="true">·</span>
-                            <span>{readingTimeLabel(listArticle.reading_time)} de lecture</span>
-                        </p>
-                        <h1
-                            id="reader-title"
-                            ref={titleRef}
-                            tabIndex={-1}
-                            className="mt-3.5 font-semibold text-paper-white leading-[1.13] tracking-[-0.015em] text-balance outline-none"
-                            style={{ fontSize: 'clamp(1.8rem, 1.4rem + 1.4vw, 2.5rem)' }}
-                        >
-                            {listArticle.title}
-                        </h1>
-                        {listArticle.author && <p className="mt-2.5 text-paper-muted text-sm">Par {listArticle.author}</p>}
+                {/* With a table of contents (≥1280px), the article and a 200px column share the width. */}
+                <div
+                    className={hasToc ? 'w-full mx-auto xl:grid xl:grid-cols-[minmax(0,1fr)_200px] xl:gap-x-8 xl:pr-8' : 'w-full'}
+                    style={hasToc ? { maxWidth: `calc(${MEASURES[width]} + 4rem + 232px)` } : undefined}
+                >
+                    <div className="w-full px-5 md:px-8 pt-6 md:pt-10 pb-10 mx-auto" style={{ maxWidth: `calc(${MEASURES[width]} + 4rem)` }}>
+                        <header>
+                            <p className="flex items-center gap-2 flex-wrap text-[13px] text-paper-muted">
+                                <FeedAvatar id={listArticle.feed_id} title={listArticle.feed_title} />
+                                <span className="font-semibold text-nature">{listArticle.feed_title || 'Article'}</span>
+                                <span aria-hidden="true">·</span>
+                                <time dateTime={date}>{formatLong(date)}</time>
+                                <span aria-hidden="true">·</span>
+                                <span>{readingTimeLabel(listArticle.reading_time)} de lecture</span>
+                            </p>
+                            <h1
+                                id="reader-title"
+                                ref={titleRef}
+                                tabIndex={-1}
+                                className="mt-3.5 font-semibold text-paper-white leading-[1.13] tracking-[-0.015em] text-balance outline-none"
+                                style={{ fontSize: 'clamp(1.8rem, 1.4rem + 1.4vw, 2.5rem)' }}
+                            >
+                                {listArticle.title}
+                            </h1>
+                            {listArticle.author && <p className="mt-2.5 text-paper-muted text-sm">Par {listArticle.author}</p>}
 
-                        <AiSummary articleId={listArticle.id} summary={article.ai_summary} />
-                    </header>
+                            <AiSummary articleId={listArticle.id} summary={article.ai_summary} />
+                        </header>
 
-                    {showImage && (
-                        <img
-                            src={listArticle.image_url}
-                            alt=""
-                            fetchPriority="high"
-                            decoding="async"
-                            referrerPolicy="no-referrer"
-                            className="mt-7 w-full max-h-[48vh] object-cover rounded-2xl bg-carbon-dark"
-                            onError={() => setImgFailed(true)}
+                        {showImage && (
+                            <img
+                                src={listArticle.image_url}
+                                alt=""
+                                fetchPriority="high"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                className="mt-7 w-full max-h-[48vh] object-cover rounded-2xl bg-carbon-dark"
+                                onError={() => setImgFailed(true)}
+                            />
+                        )}
+
+                        <div className="mt-7">
+                            {detail ? (
+                                html ? (
+                                    <div ref={contentRef} className="magazine-content" dangerouslySetInnerHTML={{ __html: html }} />
+                                ) : (
+                                    <p className="text-paper-muted">Ce flux ne publie que le titre de l’article.</p>
+                                )
+                            ) : isError ? (
+                                <p role="alert" className="text-paper-muted">
+                                    Impossible de charger l’article.{' '}
+                                    <button className="text-nature underline" onClick={() => refetch()}>Réessayer</button>
+                                </p>
+                            ) : (
+                                <div className="space-y-4" aria-busy="true" aria-label="Chargement de l'article">
+                                    {[92, 100, 85, 97, 60].map((w, i) => (
+                                        <div key={i} className="h-4 rounded bg-carbon-dark animate-pulse" style={{ width: `${w}%` }} />
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        {listArticle.url && (
+                            <a
+                                href={listArticle.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="mt-10 inline-flex items-center gap-2 text-sm font-semibold text-nature hover:underline"
+                            >
+                                Lire sur le site d’origine
+                                <Icon name="external" size={16} />
+                            </a>
+                        )}
+
+                        {/* Up next (desktop / tablet) */}
+                        <div className="hidden md:block mt-12 pt-5 border-t border-line">
+                            <button
+                                onClick={onNext}
+                                disabled={!onNext}
+                                className="w-full flex items-center gap-4 text-left px-[18px] py-4 rounded-2xl border border-line bg-carbon hover:border-nature/40 transition-colors disabled:opacity-60 disabled:pointer-events-none"
+                            >
+                                <span className="flex-1 min-w-0">
+                                    <span className="block text-xs font-semibold text-paper-muted">Article suivant · j</span>
+                                    <span className="block mt-1 font-serif text-lg font-semibold leading-snug text-paper-white truncate">
+                                        {next ? next.title : onNext ? 'Charger la suite' : 'Vous êtes à jour — plus rien à lire ici.'}
+                                    </span>
+                                </span>
+                                <Icon name="arrowRight" size={20} strokeWidth={2} className="text-nature shrink-0" />
+                            </button>
+                        </div>
+                    </div>
+
+                    {hasToc && (
+                        <Toc
+                            entries={toc}
+                            contentRef={contentRef}
+                            scrollRef={scrollRef}
+                            remaining={remaining !== null ? `~${remaining} min restante${remaining > 1 ? 's' : ''}` : undefined}
                         />
                     )}
-
-                    <div className="mt-7">
-                        {detail ? (
-                            html ? (
-                                <div className="magazine-content" dangerouslySetInnerHTML={{ __html: html }} />
-                            ) : (
-                                <p className="text-paper-muted">Ce flux ne publie que le titre de l’article.</p>
-                            )
-                        ) : isError ? (
-                            <p role="alert" className="text-paper-muted">
-                                Impossible de charger l’article.{' '}
-                                <button className="text-nature underline" onClick={() => refetch()}>Réessayer</button>
-                            </p>
-                        ) : (
-                            <div className="space-y-4" aria-busy="true" aria-label="Chargement de l'article">
-                                {[92, 100, 85, 97, 60].map((w, i) => (
-                                    <div key={i} className="h-4 rounded bg-carbon-dark animate-pulse" style={{ width: `${w}%` }} />
-                                ))}
-                            </div>
-                        )}
-                    </div>
-
-                    {listArticle.url && (
-                        <a
-                            href={listArticle.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="mt-10 inline-flex items-center gap-2 text-sm font-semibold text-nature hover:underline"
-                        >
-                            Lire sur le site d’origine
-                            <Icon name="external" size={16} />
-                        </a>
-                    )}
-
-                    {/* Up next (desktop / tablet) */}
-                    <div className="hidden md:block mt-12 pt-5 border-t border-line">
-                        <button
-                            onClick={onNext}
-                            disabled={!onNext}
-                            className="w-full flex items-center gap-4 text-left px-[18px] py-4 rounded-2xl border border-line bg-carbon hover:border-nature/40 transition-colors disabled:opacity-60 disabled:pointer-events-none"
-                        >
-                            <span className="flex-1 min-w-0">
-                                <span className="block text-xs font-semibold text-paper-muted">Article suivant · j</span>
-                                <span className="block mt-1 font-serif text-lg font-semibold leading-snug text-paper-white truncate">
-                                    {next ? next.title : onNext ? 'Charger la suite' : 'Vous êtes à jour — plus rien à lire ici.'}
-                                </span>
-                            </span>
-                            <Icon name="arrowRight" size={20} strokeWidth={2} className="text-nature shrink-0" />
-                        </button>
-                    </div>
                 </div>
 
                 {/* Bottom action bar (phones) */}

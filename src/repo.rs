@@ -192,10 +192,13 @@ pub async fn feed_exists(pool: &PgPool, user_id: Uuid, url: &str) -> Result<bool
 }
 
 /// All feeds of a user with their unread counts (one aggregate over the
-/// partial unread index instead of a COUNT per feed).
+/// partial unread index instead of a COUNT per feed) and the date of their
+/// newest article (one index probe per feed).
 pub async fn feeds_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Feed>> {
     let q = format!(
-        "SELECT {FEED_COLUMNS}, COALESCE(u.unread, 0) AS unread_count
+        "SELECT {FEED_COLUMNS}, COALESCE(u.unread, 0) AS unread_count,
+                (SELECT MAX(la.sort_at) FROM articles la WHERE la.feed_id = f.id)
+                    AS last_article_at
          FROM feeds f
          LEFT JOIN (
              SELECT a.feed_id, COUNT(*) AS unread
@@ -676,6 +679,37 @@ mod tests {
             feeds_for_user(&pool, user).await.unwrap()[0].unread_count,
             2
         );
+
+        // last_article_at: newest sort_at of the feed, null for an empty feed.
+        let empty = create_feed(
+            &pool,
+            Uuid::new_v4(),
+            user,
+            &format!("https://{user}.example/empty"),
+            "U",
+            None,
+        )
+        .await
+        .unwrap();
+        let feeds = feeds_for_user(&pool, user).await.unwrap();
+        let newest = list_articles(
+            &pool,
+            &ArticleFilter {
+                user_id: user,
+                feed_id: Some(feed.id),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|a| a.sort_at)
+        .max();
+        assert!(newest.is_some());
+        let by_id = |id: Uuid| feeds.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(by_id(feed.id).last_article_at, newest);
+        assert_eq!(by_id(empty.id).last_article_at, None);
         assert_eq!(
             search_articles(&pool, user, "bonjour", 10, 0)
                 .await

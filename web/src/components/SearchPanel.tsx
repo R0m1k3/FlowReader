@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
@@ -29,27 +29,76 @@ function saveRecent(q: string) {
     }
 }
 
-/** Wraps the first occurrence of `q` in <mark>. */
-function Highlight({ text, q }: { text: string; q: string }) {
-    const i = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
-    if (i < 0) return <>{text}</>;
-    return (
-        <>
-            {text.slice(0, i)}
-            <mark className="bg-nature/20 text-paper-white rounded-[3px] px-px">{text.slice(i, i + q.length)}</mark>
-            {text.slice(i + q.length)}
-        </>
-    );
+/** Lower case without accents, one output character per input character (offsets stay valid). */
+function fold(text: string) {
+    let out = '';
+    for (const ch of text) {
+        const f = ch.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+        // Keep a 1:1 mapping with the original UTF-16 offsets.
+        out += f.length === ch.length ? f : ch.toLowerCase().length === ch.length ? ch.toLowerCase() : ch;
+    }
+    return out;
 }
 
-/** A short excerpt centred on the match, so the hit is visible. */
-function around(text: string, q: string) {
-    const i = text.toLowerCase().indexOf(q.toLowerCase());
-    if (i < 0) return text.slice(0, 140);
+/** The searched words (2 characters or more), folded, longest first. */
+function searchTerms(q: string) {
+    const words = fold(q).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2);
+    return [...new Set(words)].sort((a, b) => b.length - a.length);
+}
+
+/** [start, end) ranges of every term occurrence, merged. */
+function matchRanges(text: string, terms: string[]) {
+    const hay = fold(text);
+    const ranges: [number, number][] = [];
+    for (const t of terms) {
+        for (let i = hay.indexOf(t); i >= 0; i = hay.indexOf(t, i + t.length)) ranges.push([i, i + t.length]);
+    }
+    ranges.sort((a, b) => a[0] - b[0]);
+    const merged: [number, number][] = [];
+    for (const r of ranges) {
+        const last = merged[merged.length - 1];
+        if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+        else merged.push([r[0], r[1]]);
+    }
+    return merged;
+}
+
+/** Wraps every occurrence of the searched words in <mark> (case and accents ignored). */
+function Highlight({ text, terms }: { text: string; terms: string[] }) {
+    const ranges = terms.length ? matchRanges(text, terms) : [];
+    if (ranges.length === 0) return <>{text}</>;
+    const parts: React.ReactNode[] = [];
+    let at = 0;
+    ranges.forEach(([start, end], i) => {
+        if (start > at) parts.push(text.slice(at, start));
+        parts.push(
+            <mark key={i} className="bg-nature-soft text-paper-white font-semibold rounded-[3px] px-px">
+                {text.slice(start, end)}
+            </mark>,
+        );
+        at = end;
+    });
+    if (at < text.length) parts.push(text.slice(at));
+    return <>{parts}</>;
+}
+
+/** A short excerpt centred on the first match, so the hit is visible. */
+function around(text: string, terms: string[]) {
+    const first = matchRanges(text, terms)[0];
+    if (!first) return text.slice(0, 140);
+    const [i, end0] = first;
     const start = Math.max(0, i - 50);
-    const end = Math.min(text.length, i + q.length + 90);
+    const end = Math.min(text.length, end0 + 90);
     return (start > 0 ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
 }
+
+type ResultFilter = 'all' | 'unread' | 'favorites';
+
+const RESULT_FILTERS: { value: ResultFilter; label: string }[] = [
+    { value: 'all', label: 'Tous' },
+    { value: 'unread', label: 'Non lus' },
+    { value: 'favorites', label: 'Favoris' },
+];
 
 /**
  * Full-text search over the user's articles. A centred palette on desktop
@@ -63,6 +112,7 @@ export function SearchPanel() {
     const [q, setQ] = useState('');
     const [recent, setRecent] = useState(loadRecent);
     const [active, setActive] = useState(0);
+    const [filter, setFilter] = useState<ResultFilter>('all');
     const inputRef = useRef<HTMLInputElement>(null);
     const listRef = useRef<HTMLUListElement>(null);
     const close = () => setSearchOpen(false);
@@ -84,7 +134,10 @@ export function SearchPanel() {
         placeholderData: keepPreviousData,
         staleTime: 30 * 1000,
     });
-    const hits = q.length >= 2 ? (results ?? []) : [];
+    const found = q.length >= 2 ? (results ?? []) : [];
+    // Filters apply to the loaded results, on the client.
+    const hits = found.filter((a) => (filter === 'unread' ? !a.is_read : filter === 'favorites' ? a.is_favorite : true));
+    const terms = useMemo(() => searchTerms(q), [q]);
 
     // Layout effect: its cleanup must run before a reader opened from a result
     // makes #root inert in turn.
@@ -199,7 +252,7 @@ export function SearchPanel() {
                         <p role="alert" className="px-6 py-10 text-center text-sm text-paper-muted">
                             {navigator.onLine ? 'La recherche a échoué. Réessayez.' : 'La recherche demande une connexion.'}
                         </p>
-                    ) : hits.length === 0 ? (
+                    ) : found.length === 0 ? (
                         <div className="px-8 py-12 text-center" role="status">
                             {isFetching ? (
                                 <div className="mx-auto w-7 h-7 border-2 border-nature/20 border-t-nature rounded-full animate-spin" aria-label="Recherche en cours" />
@@ -212,10 +265,34 @@ export function SearchPanel() {
                         </div>
                     ) : (
                         <>
-                            <p className="px-5 pt-3.5 pb-1.5 text-[13px] font-semibold text-paper-muted" aria-live="polite">
-                                {hits.length}
-                                {hits.length >= 30 ? '+' : ''} résultat{hits.length > 1 ? 's' : ''}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pt-3 pb-1.5">
+                                <p className="mr-auto text-[13px] font-semibold text-paper-muted" aria-live="polite">
+                                    {hits.length}
+                                    {filter === 'all' && found.length >= 30 ? '+' : ''} résultat{hits.length > 1 ? 's' : ''}
+                                    {filter !== 'all' && <span className="font-normal"> sur {found.length}{found.length >= 30 ? '+' : ''}</span>}
+                                </p>
+                                <div className="segmented !p-0.5" role="group" aria-label="Filtrer les résultats">
+                                    {RESULT_FILTERS.map((f) => (
+                                        <button
+                                            key={f.value}
+                                            type="button"
+                                            className="!min-h-8 !px-3 !text-[12px] relative before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-['']"
+                                            aria-pressed={filter === f.value}
+                                            onClick={() => {
+                                                setFilter(f.value);
+                                                setActive(0);
+                                            }}
+                                        >
+                                            {f.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            {hits.length === 0 && (
+                                <p className="px-6 py-8 text-center text-sm text-paper-muted" role="status">
+                                    Aucun résultat {filter === 'unread' ? 'non lu' : 'en favori'} parmi ces articles.
+                                </p>
+                            )}
                             <ul ref={listRef} id="search-results" role="listbox" aria-label="Résultats" className={isFetching ? 'opacity-70' : ''}>
                                 {hits.map((a, i) => {
                                     const date = a.published_at || a.created_at;
@@ -237,11 +314,11 @@ export function SearchPanel() {
                                                 <time dateTime={date}>{formatRelative(date)}</time>
                                             </span>
                                             <span className="font-serif text-[17px] leading-snug font-semibold text-paper-white">
-                                                <Highlight text={a.title} q={q} />
+                                                <Highlight text={a.title} terms={terms} />
                                             </span>
                                             {(a.excerpt || a.ai_summary) && (
                                                 <span className="text-sm leading-relaxed text-paper-muted line-clamp-2">
-                                                    <Highlight text={around(a.excerpt || summaryText(a.ai_summary || ''), q)} q={q} />
+                                                    <Highlight text={around(a.excerpt || summaryText(a.ai_summary || ''), terms)} terms={terms} />
                                                 </span>
                                             )}
                                         </li>

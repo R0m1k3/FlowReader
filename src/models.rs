@@ -60,6 +60,9 @@ pub struct Feed {
 
     #[sqlx(default)]
     pub unread_count: i64,
+    /// Newest `sort_at` of the feed's articles (feed list only).
+    #[sqlx(default)]
+    pub last_article_at: Option<DateTime<Utc>>,
 }
 
 impl Feed {

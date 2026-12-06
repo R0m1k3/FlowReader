@@ -3,14 +3,13 @@ import { lazyNamed } from '../lib/lazy';
 import { Sidebar } from '../components/Sidebar';
 import { MobileTabBar } from '../components/MobileTabBar';
 import { AddFeedModal } from '../components/AddFeedModal';
-import { ManageFeedsModal } from '../components/ManageFeedsModal';
 import { ShortcutsHelp } from '../components/ShortcutsHelp';
 import { DashboardPage } from '../pages/DashboardPage';
 import { useWebsocket } from '../hooks/useWebsocket';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useUI } from '../stores/uiStore';
 
-// Focus mode carries the gesture/animation code, search and the feeds tab are
+// Focus mode carries the gesture/animation code, search and the feeds page are
 // secondary screens: load them only when used.
 const FocusPage = lazyNamed(() => import('../pages/FocusPage'), 'FocusPage');
 const FeedsPage = lazyNamed(() => import('../pages/FeedsPage'), 'FeedsPage');
@@ -40,8 +39,6 @@ export function RootLayout() {
     const searchOpen = useUI((s) => s.searchOpen);
     const drawerOpen = useUI((s) => s.drawerOpen);
     const dialog = useUI((s) => s.dialog);
-    const scope = useUI((s) => s.scope);
-    const setScope = useUI((s) => s.setScope);
     const setFocusOpen = useUI((s) => s.setFocusOpen);
     const setSearchOpen = useUI((s) => s.setSearchOpen);
     const setDrawerOpen = useUI((s) => s.setDrawerOpen);
@@ -74,7 +71,8 @@ export function RootLayout() {
         return () => window.removeEventListener('keydown', onKey);
     }, [drawerOpen, setDrawerOpen]);
 
-    const showFeeds = isMobile && tab === 'feeds';
+    // The feeds page replaces the list on every screen size; the sidebar stays.
+    const showFeeds = tab === 'feeds';
 
     return (
         <div className="flex h-dvh bg-carbon overflow-hidden">
@@ -127,14 +125,6 @@ export function RootLayout() {
             )}
 
             {dialog === 'add' && <AddFeedModal onClose={() => openDialog(null)} />}
-            {dialog === 'manage' && (
-                <ManageFeedsModal
-                    onClose={() => openDialog(null)}
-                    onDeleted={(id) => {
-                        if (scope === id) setScope(null);
-                    }}
-                />
-            )}
             {dialog === 'help' && <ShortcutsHelp onClose={() => openDialog(null)} />}
         </div>
     );

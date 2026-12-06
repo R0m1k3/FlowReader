@@ -325,6 +325,31 @@ pub async fn refresh_feeds(
     (StatusCode::ACCEPTED, Json(json!({ "message": message }))).into_response()
 }
 
+/// Refetches one feed now (explicit retry: no cooldown). The user gets the
+/// usual `refresh_done` event once the fetch is over, whatever its outcome.
+pub async fn refresh_feed(
+    AxState(state): AxState<State>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> Response {
+    let feed = match owned_feed(&state, &user, &id, "refresh").await {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    let fetcher = state.fetcher.clone();
+    let hub = state.hub.clone();
+    let user_id = user.id;
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(60), fetcher.fetch_feed(feed.id)).await;
+        hub.send_to_user(user_id, "refresh_done", json!({ "count": 1 }));
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "message": "Refresh started" })),
+    )
+        .into_response()
+}
+
 /// Loads a feed and checks ownership.
 async fn owned_feed(
     state: &State,

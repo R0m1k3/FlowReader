@@ -7,6 +7,7 @@ import { useLogout } from '../hooks/useLogout';
 import { onMenuKeyDown, useDismiss } from '../hooks/useDismiss';
 import { Icon } from './Icon';
 import { FeedAvatar } from './FeedAvatar';
+import { feedHealth } from '../lib/feedHealth';
 
 const THEMES: { value: ThemePref; label: string }[] = [
     { value: 'light', label: 'Clair' },
@@ -43,7 +44,9 @@ export function Sidebar() {
     const { data: feeds } = useFeeds();
     const totalUnread = useTotalUnread();
     const scope = useUI((s) => s.scope);
+    const tab = useUI((s) => s.tab);
     const setScope = useUI((s) => s.setScope);
+    const setTab = useUI((s) => s.setTab);
     const setFocusOpen = useUI((s) => s.setFocusOpen);
     const setSearchOpen = useUI((s) => s.setSearchOpen);
     const openDialog = useUI((s) => s.openDialog);
@@ -62,6 +65,8 @@ export function Sidebar() {
     useDismiss(menuOpen, closeMenu, [menuBtn, menuPanel]);
 
     const dark = isDarkNow(theme);
+    // The current view is only highlighted while the list is shown.
+    const current = (s: typeof scope) => (tab === 'list' && scope === s ? 'page' : undefined);
     const menuItem = 'w-full text-left flex items-center px-3 min-h-11 rounded-lg text-sm text-paper-white hover:bg-carbon-dark focus-visible:bg-carbon-dark outline-none';
 
     return (
@@ -81,31 +86,48 @@ export function Sidebar() {
                 <kbd className="kbd !h-5 !text-[11px] !bg-carbon !shadow-none text-paper-muted">⌘K</kbd>
             </button>
 
-            <ul role="list" className="flex flex-col gap-0.5">
-                <li>
-                    <button className="nav-item" aria-current={scope === null ? 'page' : undefined} onClick={() => setScope(null)}>
-                        <Icon name="inbox" size={18} className="text-nature" />
-                        <span className="flex-1">À lire</span>
-                        {totalUnread > 0 && <span className="text-xs font-semibold text-nature tabular-nums">{totalUnread}</span>}
-                    </button>
-                </li>
-                <li>
-                    <button className="nav-item" aria-current={scope === 'favorites' ? 'page' : undefined} onClick={() => setScope('favorites')}>
-                        <Icon name="star" size={18} className="text-paper-muted" />
-                        <span className="flex-1">Favoris</span>
-                    </button>
-                </li>
-                <li>
-                    <button className="nav-item" onClick={() => setFocusOpen(true)} title="Trier les non lus un par un">
-                        <Icon name="bolt" size={18} className="text-paper-muted" />
-                        <span className="flex-1">Mode Focus</span>
-                    </button>
-                </li>
-            </ul>
+            <div className="flex flex-col gap-1">
+                <h2 aria-hidden="true" className="font-sans pl-2.5 text-xs font-semibold text-paper-muted">Vues</h2>
+                <ul role="list" aria-label="Vues" className="flex flex-col gap-0.5">
+                    <li>
+                        <button className="nav-item" aria-current={current(null)} onClick={() => setScope(null)}>
+                            <Icon name="inbox" size={18} className="text-nature" />
+                            <span className="flex-1">À lire</span>
+                            {totalUnread > 0 && (
+                                <span className="text-xs font-semibold text-nature tabular-nums">
+                                    {totalUnread}
+                                    <span className="sr-only"> non lus</span>
+                                </span>
+                            )}
+                        </button>
+                    </li>
+                    <li>
+                        <button className="nav-item" aria-current={current('favorites')} onClick={() => setScope('favorites')}>
+                            <Icon name="star" size={18} className="text-paper-muted" />
+                            <span className="flex-1">Favoris</span>
+                        </button>
+                    </li>
+                    <li>
+                        <button className="nav-item" onClick={() => setFocusOpen(true)} title="Trier les non lus un par un">
+                            <Icon name="bolt" size={18} className="text-paper-muted" />
+                            <span className="flex-1">Mode Focus</span>
+                        </button>
+                    </li>
+                </ul>
+            </div>
 
             <div className="flex flex-col gap-1 min-h-0">
                 <div className="flex items-center justify-between pl-2.5">
-                    <h2 className="font-sans text-xs font-semibold text-paper-muted">Mes flux</h2>
+                    <h2 className="font-sans text-xs font-semibold">
+                        <button
+                            onClick={() => setTab('feeds')}
+                            aria-current={tab === 'feeds' ? 'page' : undefined}
+                            className="inline-flex items-center min-h-11 pr-2 rounded-lg text-paper-muted hover:text-nature aria-[current=page]:text-nature transition-colors"
+                            title="Gérer mes flux"
+                        >
+                            Mes flux
+                        </button>
+                    </h2>
                     <button onClick={() => openDialog('add')} className="tool-btn !text-nature" aria-label="Ajouter un flux" title="Ajouter un flux">
                         <Icon name="plus" size={18} strokeWidth={2} />
                     </button>
@@ -114,24 +136,48 @@ export function Sidebar() {
                     <p className="px-2.5 text-sm text-paper-muted">Aucun flux pour l’instant. Ajoutez-en un avec +.</p>
                 )}
                 <ul role="list" className="flex flex-col gap-px">
-                    {(feeds ?? []).map((f) => (
-                        <li key={f.id}>
-                            <button
-                                className="nav-item !min-h-9 !gap-2.5"
-                                aria-current={scope === f.id ? 'page' : undefined}
-                                onClick={() => setScope(f.id)}
-                                title={f.fetch_error ? `Ce flux ne se met plus à jour : ${f.fetch_error}` : undefined}
-                            >
-                                <FeedAvatar id={f.id} title={f.title} />
-                                <span className="flex-1 min-w-0 truncate">{f.title}</span>
-                                {f.fetch_error ? (
-                                    <span className="text-xs font-semibold text-danger">erreur</span>
-                                ) : (f.unread_count ?? 0) > 0 ? (
-                                    <span className="text-xs text-paper-muted tabular-nums">{f.unread_count}</span>
-                                ) : null}
-                            </button>
-                        </li>
-                    ))}
+                    {(feeds ?? []).map((f) => {
+                        const health = feedHealth(f);
+                        return (
+                            <li key={f.id}>
+                                <button
+                                    className="nav-item !min-h-9 !gap-2.5"
+                                    aria-current={current(f.id)}
+                                    onClick={() => setScope(f.id)}
+                                    title={
+                                        health === 'error'
+                                            ? `${f.title} — ne se met plus à jour : ${f.fetch_error}`
+                                            : health === 'silent'
+                                              ? `${f.title} — aucun article depuis 30 jours`
+                                              : undefined
+                                    }
+                                >
+                                    <span className="relative flex shrink-0">
+                                        <FeedAvatar id={f.id} title={f.title} />
+                                        {health !== 'ok' && (
+                                            <span
+                                                aria-hidden="true"
+                                                className={`absolute -right-1 -bottom-1 w-2.5 h-2.5 rounded-full ring-2 ring-carbon ${
+                                                    health === 'error' ? 'bg-danger' : 'bg-paper-muted'
+                                                }`}
+                                            />
+                                        )}
+                                    </span>
+                                    <span className="flex-1 min-w-0 truncate">
+                                        {f.title}
+                                        {health === 'error' && <span className="sr-only"> (ne se met plus à jour)</span>}
+                                        {health === 'silent' && <span className="sr-only"> (aucun article récent)</span>}
+                                    </span>
+                                    {(f.unread_count ?? 0) > 0 && (
+                                        <span className="text-xs text-paper-muted tabular-nums">
+                                            {f.unread_count}
+                                            <span className="sr-only"> non lus</span>
+                                        </span>
+                                    )}
+                                </button>
+                            </li>
+                        );
+                    })}
                 </ul>
             </div>
 
@@ -178,7 +224,7 @@ export function Sidebar() {
                             </div>
                             <div className="my-1 border-t border-line" role="separator" />
                             <div role="menu" aria-label="Options" onKeyDown={onMenuKeyDown}>
-                                <button role="menuitem" className={menuItem} onClick={() => { setMenuOpen(false); openDialog('manage'); }}>
+                                <button role="menuitem" className={menuItem} onClick={() => { setMenuOpen(false); setTab('feeds'); }}>
                                     Gérer mes flux
                                 </button>
                                 <a role="menuitem" href="/api/v1/feeds/export/opml" className={menuItem} onClick={() => setMenuOpen(false)}>

@@ -9,7 +9,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
+use sqlx::Connection;
 
 pub async fn connect(url: &str) -> anyhow::Result<PgPool> {
     let pool = PgPoolOptions::new()
@@ -33,20 +34,49 @@ const LEGACY_VERSIONS: [&str; 5] = [
     "005_search_articles.up.sql",
 ];
 
+/// Key of the session-level advisory lock that serialises `migrate` across
+/// concurrent callers (parallel tests, several instances starting together).
+const MIGRATION_LOCK: i64 = 7314002;
+
 pub async fn migrate(pool: &PgPool, dir: &Path) -> anyhow::Result<()> {
+    // Session-level lock: everything below runs on this one connection so
+    // the lock is held for the whole run.
+    let mut conn = pool.acquire().await.context("acquiring a connection")?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(MIGRATION_LOCK)
+        .execute(&mut *conn)
+        .await
+        .context("taking the migration lock")?;
+    let result = run_migrations(&mut conn, dir).await;
+    let unlock = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(MIGRATION_LOCK)
+        .execute(&mut *conn)
+        .await;
+    if let Err(e) = unlock {
+        // Drop the connection rather than return it to the pool still
+        // holding the lock.
+        drop(conn.detach());
+        if result.is_ok() {
+            return Err(e).context("releasing the migration lock");
+        }
+    }
+    result
+}
+
+async fn run_migrations(conn: &mut PgConnection, dir: &Path) -> anyhow::Result<()> {
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version VARCHAR(255) PRIMARY KEY,
             applied_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
         )",
     )
-    .execute(pool)
+    .execute(&mut *conn)
     .await
     .context("creating schema_migrations")?;
 
     let mut applied: HashSet<String> =
         sqlx::query_scalar::<_, String>("SELECT version FROM schema_migrations")
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await
             .context("reading applied migrations")?
             .into_iter()
@@ -58,7 +88,7 @@ pub async fn migrate(pool: &PgPool, dir: &Path) -> anyhow::Result<()> {
         let users_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'users')",
         )
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
         if users_exists {
             tracing::info!("legacy database detected, bootstrapping migration tracking");
@@ -67,7 +97,7 @@ pub async fn migrate(pool: &PgPool, dir: &Path) -> anyhow::Result<()> {
                     "INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT DO NOTHING",
                 )
                 .bind(v)
-                .execute(pool)
+                .execute(&mut *conn)
                 .await?;
                 applied.insert(v.to_string());
             }
@@ -90,7 +120,7 @@ pub async fn migrate(pool: &PgPool, dir: &Path) -> anyhow::Result<()> {
         tracing::info!(migration = %file, "applying migration");
         let sql = std::fs::read_to_string(dir.join(&file))
             .with_context(|| format!("reading migration {file}"))?;
-        let mut tx = pool.begin().await?;
+        let mut tx = conn.begin().await?;
         sqlx::raw_sql(&sql)
             .execute(&mut *tx)
             .await

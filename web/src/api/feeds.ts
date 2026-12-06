@@ -13,6 +13,8 @@ export interface Feed {
     created_at: string;
     updated_at: string;
     unread_count?: number;
+    /** Newest article date of the feed (feed list only; null when it has none). */
+    last_article_at?: string | null;
 }
 
 export interface AddFeedRequest {
@@ -61,6 +63,11 @@ export const feedsApi = {
 
     refresh(): Promise<{ message: string }> {
         return apiFetch('/feeds/refresh', { method: 'POST' });
+    },
+
+    /** Refetches one feed now; a `refresh_done` event follows when it is over. */
+    refreshOne(id: string): Promise<{ message: string }> {
+        return apiFetch(`/feeds/${id}/refresh`, { method: 'POST' });
     },
 
     async importOPML(file: File): Promise<{ imported: number; skipped: number; errors?: string[] }> {
