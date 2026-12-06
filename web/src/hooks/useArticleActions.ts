@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { articlesApi, type Article, type ArticleDetail } from '../api/articles';
 import type { Feed } from '../api/feeds';
@@ -41,6 +41,33 @@ export function findCachedArticle(qc: QueryClient, id: string): Article | undefi
         }
     }
     return undefined;
+}
+
+/** Loads an article's detail and lead image ahead of time so opening it is instant. */
+export function prefetchArticle(qc: QueryClient, article: Pick<Article, 'id' | 'image_url'>) {
+    qc.prefetchQuery({ queryKey: ['article', article.id], queryFn: () => articlesApi.get(article.id), staleTime: 5 * 60 * 1000 });
+    if (article.image_url) new Image().src = article.image_url;
+}
+
+/**
+ * Pointer / focus handlers for a list item: the article is prefetched after
+ * 100 ms of hover or focus, cancelled if the pointer or focus leaves first.
+ */
+export function usePrefetchOnHover(article: Pick<Article, 'id' | 'image_url'>) {
+    const qc = useQueryClient();
+    const timer = useRef(0);
+    const { id, image_url } = article;
+
+    useEffect(() => () => window.clearTimeout(timer.current), []);
+
+    return useMemo(() => {
+        const start = () => {
+            window.clearTimeout(timer.current);
+            timer.current = window.setTimeout(() => prefetchArticle(qc, { id, image_url }), 100);
+        };
+        const cancel = () => window.clearTimeout(timer.current);
+        return { onPointerEnter: start, onFocus: start, onPointerLeave: cancel, onBlur: cancel };
+    }, [qc, id, image_url]);
 }
 
 /** Adjusts the cached unread counter of a feed (sidebar badges). */

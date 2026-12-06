@@ -1,6 +1,7 @@
 import { memo, useState } from 'react';
 import { useSwipeable } from 'react-swipeable';
 import type { Article } from '../api/articles';
+import { usePrefetchOnHover } from '../hooks/useArticleActions';
 import { formatRelative, readingTimeLabel } from '../lib/format';
 import { FeedAvatar } from './FeedAvatar';
 import { FeedCoverFallback } from './FeedCoverFallback';
@@ -58,6 +59,7 @@ function Thumb({ article }: { article: Article }) {
  */
 function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onToggleFavorite, onToggleLater }: ArticleRowProps) {
     const [offset, setOffset] = useState(0);
+    const prefetch = usePrefetchOnHover(article);
 
     const swipe = useSwipeable({
         onSwiping: (e) => {
@@ -97,6 +99,7 @@ function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onTogg
 
             <article
                 {...swipe}
+                {...prefetch}
                 className={`group relative flex items-start gap-3.5 pl-[30px] pr-4 py-[var(--row-py)] transition-colors ${
                     selected ? 'bg-select' : 'bg-carbon-light hover:bg-carbon focus-within:bg-carbon'
                 }`}

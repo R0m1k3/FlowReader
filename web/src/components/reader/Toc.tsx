@@ -13,13 +13,15 @@ interface TocProps {
     scrollRef: React.RefObject<HTMLElement | null>;
     /** "~3 min restantes", repeated under the list. */
     remaining?: string;
+    /** Breakpoint classes showing the list: it is only shown where the reader keeps it a column. */
+    visibility?: string;
 }
 
 /**
  * Table of contents of the article (wide screens only). The active entry is
  * the last heading that crossed the upper third of the reader.
  */
-export function Toc({ entries, contentRef, scrollRef, remaining }: TocProps) {
+export function Toc({ entries, contentRef, scrollRef, remaining, visibility = 'hidden xl:block' }: TocProps) {
     const [active, setActive] = useState<string | null>(entries[0]?.id ?? null);
 
     // Same numbering as tocEntries(): every h2/h3 in document order.
@@ -57,7 +59,7 @@ export function Toc({ entries, contentRef, scrollRef, remaining }: TocProps) {
     if (entries.length === 0) return null;
 
     return (
-        <nav aria-label="Sommaire" className="hidden xl:block sticky top-[84px] self-start mt-10 max-h-[calc(100vh-120px)] overflow-y-auto font-sans text-[13px] leading-snug text-paper-muted">
+        <nav aria-label="Sommaire" className={`${visibility} sticky top-[84px] self-start mt-10 max-h-[calc(100vh-120px)] overflow-y-auto font-sans text-[13px] leading-snug text-paper-muted`}>
             <h2 className="font-sans mb-2.5 text-xs font-semibold uppercase tracking-[0.06em] text-paper-muted">Sommaire</h2>
             <ol className="border-l border-line">
                 {entries.map((e) => {
