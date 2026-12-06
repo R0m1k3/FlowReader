@@ -16,6 +16,8 @@ interface ArticleRowProps {
     onOpen: (article: Article) => void;
     onToggleRead: (article: Article) => void;
     onToggleFavorite: (article: Article) => void;
+    /** "Plus tard" queue; the button is hidden without it. */
+    onToggleLater?: (article: Article) => void;
 }
 
 const SWIPE_MAX = 112;
@@ -54,7 +56,7 @@ function Thumb({ article }: { article: Article }) {
  * Touch swipe → marks read / unread, ← toggles favorite; the action shows
  * behind the row while dragging.
  */
-function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onToggleFavorite }: ArticleRowProps) {
+function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onToggleFavorite, onToggleLater }: ArticleRowProps) {
     const [offset, setOffset] = useState(0);
 
     const swipe = useSwipeable({
@@ -144,6 +146,9 @@ function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onTogg
                             </span>
                         )}
                         <span>{readingTimeLabel(article.reading_time)}</span>
+                        {article.later_at && (
+                            <Icon name="clock" size={14} className="text-nature md:group-hover:invisible md:group-focus-within:invisible" label="Plus tard" />
+                        )}
                         {article.is_favorite && (
                             <Icon name="star" size={14} filled className="text-earth md:group-hover:invisible md:group-focus-within:invisible" label="Favori" />
                         )}
@@ -162,6 +167,17 @@ function ArticleRowImpl({ article, index, selected, onOpen, onToggleRead, onTogg
                     >
                         <Icon name="check" size={17} />
                     </button>
+                    {onToggleLater && (
+                        <button
+                            onClick={() => onToggleLater(article)}
+                            className={`tool-btn ${article.later_at ? '!text-nature' : 'hover:!text-nature'}`}
+                            title={article.later_at ? 'Retirer de « Plus tard »' : 'Garder pour plus tard'}
+                            aria-label="Plus tard"
+                            aria-pressed={!!article.later_at}
+                        >
+                            <Icon name="clock" size={17} strokeWidth={article.later_at ? 2.4 : 1.8} />
+                        </button>
+                    )}
                     <button
                         onClick={() => onToggleFavorite(article)}
                         className={`tool-btn ${article.is_favorite ? '!text-earth' : 'hover:!text-nature'}`}

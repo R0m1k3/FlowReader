@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
-/** What the article list shows: everything, the favorites, or one feed (its id). */
-export type Scope = null | 'favorites' | string;
+/** What the article list shows: everything, the favorites, the "Plus tard" queue, or one feed (its id). */
+export type Scope = null | 'favorites' | 'later' | string;
 
 type Dialog = null | 'add' | 'help';
 

@@ -72,7 +72,7 @@ export function Reader({
     onPrev,
 }: ReaderProps) {
     const qc = useQueryClient();
-    const { toggleRead, toggleFavorite } = useArticleActions();
+    const { toggleRead, toggleFavorite, toggleLater } = useArticleActions();
     const fontSize = usePrefs((s) => s.fontSize);
     const lineHeight = usePrefs((s) => s.lineHeight);
     const width = usePrefs((s) => s.width);
@@ -238,6 +238,19 @@ export function Reader({
     const fav = !!article.is_favorite;
     const showImage = !!listArticle.image_url && !imgFailed;
 
+    const later = !!article.later_at;
+    const laterButton = (cls: string, size: number) => (
+        <button
+            onClick={() => toggleLater(listArticle)}
+            className={`${cls} ${later ? '!text-nature' : ''}`}
+            aria-pressed={later}
+            aria-label="Plus tard"
+            title={later ? 'Retirer de « Plus tard »' : 'Garder pour plus tard'}
+        >
+            <Icon name="clock" size={size} strokeWidth={later ? 2.4 : 1.8} />
+        </button>
+    );
+
     const favButton = (cls: string, size: number) => (
         <button
             onClick={() => toggleFavorite(listArticle)}
@@ -316,6 +329,7 @@ export function Reader({
                             {settingsOpen && <ReaderSettings onClose={() => setSettingsOpen(false)} />}
                         </div>
                         <div className="hidden md:flex items-center gap-1">
+                            {laterButton(TOOL, 19)}
                             {favButton(TOOL, 19)}
                             <ShareButton article={article} className={TOOL} />
                             {listArticle.url && (
@@ -454,6 +468,7 @@ export function Reader({
                     aria-label="Actions sur l’article"
                     className="md:hidden mt-auto sticky bottom-0 z-20 flex items-center gap-1 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-carbon-light/95 backdrop-blur border-t border-line"
                 >
+                    {laterButton('tool-btn !w-12 !h-12 !text-paper-white', 24)}
                     {favButton('tool-btn !w-12 !h-12 !text-paper-white', 24)}
                     <ShareButton article={article} className="tool-btn !w-12 !h-12 !text-paper-white" iconSize={23} menuAbove />
                     {listArticle.url && (

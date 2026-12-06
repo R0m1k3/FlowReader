@@ -58,6 +58,9 @@ pub struct Feed {
     #[serde(skip)]
     pub error_count: i32,
 
+    /// Folder of the feed; null when it sits directly under "Mes flux".
+    pub folder_id: Option<Uuid>,
+
     #[sqlx(default)]
     pub unread_count: i64,
     /// Newest `sort_at` of the feed's articles (feed list only).
@@ -110,12 +113,28 @@ pub struct Article {
     pub is_favorite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_at: Option<DateTime<Utc>>,
+    /// Set while the article is in the "Plus tard" queue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub later_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub word_count: i32,
     #[sqlx(skip)]
     pub reading_time: i32,
     #[serde(skip_serializing_if = "is_empty")]
     pub feed_title: String,
+}
+
+/// A named group of feeds, with the number of feeds it holds.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct Folder {
+    pub id: Uuid,
+    /// Owner; not sent to the client (ownership is enforced in SQL).
+    #[serde(skip)]
+    #[allow(dead_code)]
+    pub user_id: Uuid,
+    pub name: String,
+    pub position: i32,
+    pub feed_count: i64,
 }
 
 /// An article built from a feed item, ready to insert.
@@ -150,6 +169,7 @@ pub struct ArticleFilter {
     pub feed_id: Option<Uuid>,
     pub unread_only: bool,
     pub favorites_only: bool,
+    pub later_only: bool,
     pub cursor: Option<ArticleCursor>,
     pub limit: i64,
 }

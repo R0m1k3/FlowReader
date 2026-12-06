@@ -14,10 +14,12 @@ interface ArticleCardProps {
     onOpen: (article: Article) => void;
     onToggleRead: (article: Article) => void;
     onToggleFavorite: (article: Article) => void;
+    /** "Plus tard" queue; the button is hidden without it. */
+    onToggleLater?: (article: Article) => void;
 }
 
 /** Magazine view: a card with a large cover. Same gestures as the list rows. */
-function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorite }: ArticleCardProps) {
+function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorite, onToggleLater }: ArticleCardProps) {
     const [offset, setOffset] = useState(0);
     const [imgFailed, setImgFailed] = useState(false);
     const [imgLoaded, setImgLoaded] = useState(false);
@@ -130,6 +132,17 @@ function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorit
                             >
                                 <Icon name="check" size={18} />
                             </button>
+                            {onToggleLater && (
+                                <button
+                                    onClick={() => onToggleLater(article)}
+                                    className={`tool-btn ${article.later_at ? '!text-nature' : ''}`}
+                                    title={article.later_at ? 'Retirer de « Plus tard »' : 'Garder pour plus tard'}
+                                    aria-label="Plus tard"
+                                    aria-pressed={!!article.later_at}
+                                >
+                                    <Icon name="clock" size={18} strokeWidth={article.later_at ? 2.4 : 1.8} />
+                                </button>
+                            )}
                             <button
                                 onClick={() => onToggleFavorite(article)}
                                 className={`tool-btn ${article.is_favorite ? '!text-earth' : ''}`}

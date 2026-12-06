@@ -2,12 +2,13 @@ import { useRef, useState } from 'react';
 import { useAuthStore } from '../stores/authStore';
 import { usePrefs, type ThemePref } from '../stores/prefsStore';
 import { useUI } from '../stores/uiStore';
-import { useFeeds, useTotalUnread } from '../hooks/useFeeds';
+import { useFeeds, useFolders, useLaterCount, useTotalUnread } from '../hooks/useFeeds';
 import { useLogout } from '../hooks/useLogout';
 import { onMenuKeyDown, useDismiss } from '../hooks/useDismiss';
 import { Icon } from './Icon';
 import { FeedAvatar } from './FeedAvatar';
 import { feedHealth } from '../lib/feedHealth';
+import type { Feed } from '../api/feeds';
 
 const THEMES: { value: ThemePref; label: string }[] = [
     { value: 'light', label: 'Clair' },
@@ -43,6 +44,9 @@ function isDarkNow(theme: string) {
 export function Sidebar() {
     const { data: feeds } = useFeeds();
     const totalUnread = useTotalUnread();
+    const { data: folders } = useFolders();
+    const { data: laterCount = 0 } = useLaterCount();
+    const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
     const scope = useUI((s) => s.scope);
     const tab = useUI((s) => s.tab);
     const setScope = useUI((s) => s.setScope);
@@ -67,6 +71,61 @@ export function Sidebar() {
     const dark = isDarkNow(theme);
     // The current view is only highlighted while the list is shown.
     const current = (s: typeof scope) => (tab === 'list' && scope === s ? 'page' : undefined);
+    // Feeds in a folder are listed under it in "Dossiers"; the others stay in "Mes flux".
+    const folderIds = new Set((folders ?? []).map((d) => d.id));
+    const loose = (feeds ?? []).filter((f) => !f.folder_id || !folderIds.has(f.folder_id));
+    const inFolder = (id: string) => (feeds ?? []).filter((f) => f.folder_id === id);
+    const toggleFolder = (id: string) =>
+        setCollapsed((c) => {
+            const next = new Set(c);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+
+    const feedItem = (f: Feed) => {
+        const health = feedHealth(f);
+        return (
+            <li key={f.id}>
+                <button
+                    className="nav-item !min-h-9 !gap-2.5"
+                    aria-current={current(f.id)}
+                    onClick={() => setScope(f.id)}
+                    title={
+                        health === 'error'
+                            ? `${f.title} — ne se met plus à jour : ${f.fetch_error}`
+                            : health === 'silent'
+                              ? `${f.title} — aucun article depuis 30 jours`
+                              : undefined
+                    }
+                >
+                    <span className="relative flex shrink-0">
+                        <FeedAvatar id={f.id} title={f.title} />
+                        {health !== 'ok' && (
+                            <span
+                                aria-hidden="true"
+                                className={`absolute -right-1 -bottom-1 w-2.5 h-2.5 rounded-full ring-2 ring-carbon ${
+                                    health === 'error' ? 'bg-danger' : 'bg-paper-muted'
+                                }`}
+                            />
+                        )}
+                    </span>
+                    <span className="flex-1 min-w-0 truncate">
+                        {f.title}
+                        {health === 'error' && <span className="sr-only"> (ne se met plus à jour)</span>}
+                        {health === 'silent' && <span className="sr-only"> (aucun article récent)</span>}
+                    </span>
+                    {(f.unread_count ?? 0) > 0 && (
+                        <span className="text-xs text-paper-muted tabular-nums">
+                            {f.unread_count}
+                            <span className="sr-only"> non lus</span>
+                        </span>
+                    )}
+                </button>
+            </li>
+        );
+    };
+
     const menuItem = 'w-full text-left flex items-center px-3 min-h-11 rounded-lg text-sm text-paper-white hover:bg-carbon-dark focus-visible:bg-carbon-dark outline-none';
 
     return (
@@ -108,6 +167,18 @@ export function Sidebar() {
                         </button>
                     </li>
                     <li>
+                        <button className="nav-item" aria-current={current('later')} onClick={() => setScope('later')}>
+                            <Icon name="clock" size={18} className="text-paper-muted" />
+                            <span className="flex-1">Plus tard</span>
+                            {laterCount > 0 && (
+                                <span className="text-xs text-paper-muted tabular-nums">
+                                    {laterCount}
+                                    <span className="sr-only"> en attente</span>
+                                </span>
+                            )}
+                        </button>
+                    </li>
+                    <li>
                         <button className="nav-item" onClick={() => setFocusOpen(true)} title="Trier les non lus un par un">
                             <Icon name="bolt" size={18} className="text-paper-muted" />
                             <span className="flex-1">Mode Focus</span>
@@ -115,6 +186,47 @@ export function Sidebar() {
                     </li>
                 </ul>
             </div>
+
+            {(folders?.length ?? 0) > 0 && (
+                <div className="flex flex-col gap-1">
+                    <h2 id="folders-label" className="font-sans pl-2.5 text-xs font-semibold text-paper-muted">Dossiers</h2>
+                    <ul role="list" aria-labelledby="folders-label" className="flex flex-col gap-px">
+                        {(folders ?? []).map((d) => {
+                            const open = !collapsed.has(d.id);
+                            const items = inFolder(d.id);
+                            const unread = items.reduce((n, f) => n + (f.unread_count ?? 0), 0);
+                            return (
+                                <li key={d.id}>
+                                    <button
+                                        className="nav-item !min-h-9 !gap-2"
+                                        aria-expanded={open}
+                                        aria-controls={`folder-${d.id}`}
+                                        onClick={() => toggleFolder(d.id)}
+                                    >
+                                        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={16} className="shrink-0 text-paper-muted" />
+                                        <span className="flex-1 min-w-0 truncate font-semibold">{d.name}</span>
+                                        {unread > 0 && (
+                                            <span className="text-xs text-paper-muted tabular-nums">
+                                                {unread}
+                                                <span className="sr-only"> non lus</span>
+                                            </span>
+                                        )}
+                                    </button>
+                                    {open && (
+                                        <ul id={`folder-${d.id}`} role="list" className="flex flex-col gap-px pl-3">
+                                            {items.length === 0 ? (
+                                                <li className="pl-2.5 py-1.5 text-xs text-paper-muted">Dossier vide</li>
+                                            ) : (
+                                                items.map(feedItem)
+                                            )}
+                                        </ul>
+                                    )}
+                                </li>
+                            );
+                        })}
+                    </ul>
+                </div>
+            )}
 
             <div className="flex flex-col gap-1 min-h-0">
                 <div className="flex items-center justify-between pl-2.5">
@@ -136,48 +248,7 @@ export function Sidebar() {
                     <p className="px-2.5 text-sm text-paper-muted">Aucun flux pour l’instant. Ajoutez-en un avec +.</p>
                 )}
                 <ul role="list" className="flex flex-col gap-px">
-                    {(feeds ?? []).map((f) => {
-                        const health = feedHealth(f);
-                        return (
-                            <li key={f.id}>
-                                <button
-                                    className="nav-item !min-h-9 !gap-2.5"
-                                    aria-current={current(f.id)}
-                                    onClick={() => setScope(f.id)}
-                                    title={
-                                        health === 'error'
-                                            ? `${f.title} — ne se met plus à jour : ${f.fetch_error}`
-                                            : health === 'silent'
-                                              ? `${f.title} — aucun article depuis 30 jours`
-                                              : undefined
-                                    }
-                                >
-                                    <span className="relative flex shrink-0">
-                                        <FeedAvatar id={f.id} title={f.title} />
-                                        {health !== 'ok' && (
-                                            <span
-                                                aria-hidden="true"
-                                                className={`absolute -right-1 -bottom-1 w-2.5 h-2.5 rounded-full ring-2 ring-carbon ${
-                                                    health === 'error' ? 'bg-danger' : 'bg-paper-muted'
-                                                }`}
-                                            />
-                                        )}
-                                    </span>
-                                    <span className="flex-1 min-w-0 truncate">
-                                        {f.title}
-                                        {health === 'error' && <span className="sr-only"> (ne se met plus à jour)</span>}
-                                        {health === 'silent' && <span className="sr-only"> (aucun article récent)</span>}
-                                    </span>
-                                    {(f.unread_count ?? 0) > 0 && (
-                                        <span className="text-xs text-paper-muted tabular-nums">
-                                            {f.unread_count}
-                                            <span className="sr-only"> non lus</span>
-                                        </span>
-                                    )}
-                                </button>
-                            </li>
-                        );
-                    })}
+                    {loose.map(feedItem)}
                 </ul>
             </div>
 

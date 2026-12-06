@@ -1,11 +1,11 @@
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { feedsApi, type Feed } from '../api/feeds';
-import { articlesApi } from '../api/articles';
+import { feedsApi, foldersApi, type Feed } from '../api/feeds';
+import { ApiError, articlesApi } from '../api/articles';
 import { usePrefs, type ThemePref } from '../stores/prefsStore';
 import { useUI } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
-import { useFeeds, useTotalUnread } from '../hooks/useFeeds';
+import { useFeeds, useFolders, useLaterCount, useTotalUnread } from '../hooks/useFeeds';
 import { useLogout } from '../hooks/useLogout';
 import { Icon, type IconName } from '../components/Icon';
 import { FeedAvatar } from '../components/FeedAvatar';
@@ -59,11 +59,13 @@ function FeedsOverview({ onManage }: { onManage: () => void }) {
     const user = useAuthStore((s) => s.user);
     const logout = useLogout();
     const [filter, setFilter] = useState('');
+    const { data: laterCount } = useLaterCount();
 
     const shown = (feeds ?? []).filter((f) => f.title.toLowerCase().includes(filter.trim().toLowerCase()));
     const views: { label: string; icon: IconName; count?: number; onClick: () => void }[] = [
         { label: 'À lire', icon: 'inbox', count: unread, onClick: () => setScope(null) },
         { label: 'Favoris', icon: 'star', onClick: () => setScope('favorites') },
+        { label: 'Plus tard', icon: 'clock', count: laterCount, onClick: () => setScope('later') },
     ];
 
     return (
@@ -303,7 +305,7 @@ function FeedsManager({ wide, onBack }: { wide: boolean; onBack?: () => void }) 
     };
 
     const rename = useMutation({
-        mutationFn: ({ id, title }: { id: string; title: string }) => feedsApi.update(id, title),
+        mutationFn: ({ id, title }: { id: string; title: string }) => feedsApi.update(id, { title }),
         onSuccess: (_, { title }) => {
             qc.invalidateQueries({ queryKey: ['feeds'] });
             setRenameId(null);
@@ -865,6 +867,8 @@ function FeedDetail({ feed, health, onClose, onRename, onRefresh, refreshing, on
                 ))}
             </dl>
 
+            <FolderPicker feed={feed} />
+
             {health === 'error' && (
                 <p className="mt-4 p-3 rounded-xl bg-danger/5 border border-danger/30 text-sm text-paper-white">
                     <b>Les nouveaux articles ne sont plus récupérés.</b>{' '}
@@ -909,5 +913,104 @@ function FeedDetail({ feed, health, onClose, onRename, onRefresh, refreshing, on
                 </div>
             )}
         </aside>
+    );
+}
+
+/** Detail panel: the feed's folder, with "Aucun dossier" and a new-folder form. */
+function FolderPicker({ feed }: { feed: Feed }) {
+    const qc = useQueryClient();
+    const { data: folders } = useFolders();
+    const [creating, setCreating] = useState(false);
+    const [name, setName] = useState('');
+    const [error, setError] = useState('');
+
+    const settle = () => {
+        qc.invalidateQueries({ queryKey: ['feeds'] });
+        qc.invalidateQueries({ queryKey: ['folders'] });
+    };
+    const assign = useMutation({
+        mutationFn: (folderId: string | null) => feedsApi.update(feed.id, { folder_id: folderId }),
+        onMutate: () => setError(''),
+        onSuccess: settle,
+        onError: () => setError('Le classement a échoué.'),
+    });
+    // A new folder is created and receives this feed right away.
+    const create = useMutation({
+        mutationFn: async (folderName: string) => {
+            const folder = await foldersApi.create(folderName);
+            await feedsApi.update(feed.id, { folder_id: folder.id });
+            return folder;
+        },
+        onMutate: () => setError(''),
+        onSuccess: () => {
+            settle();
+            setCreating(false);
+            setName('');
+        },
+        onError: (e) => {
+            settle();
+            setError(e instanceof ApiError && e.status === 409 ? 'Un dossier porte déjà ce nom.' : 'La création du dossier a échoué.');
+        },
+    });
+
+    const submit = (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        create.mutate(trimmed);
+    };
+
+    return (
+        <div className="mt-5">
+            <label htmlFor={`folder-${feed.id}`} className="block text-xs font-semibold text-paper-muted">
+                Dossier
+            </label>
+            <div className="mt-1.5 flex items-center gap-2">
+                <select
+                    id={`folder-${feed.id}`}
+                    value={feed.folder_id ?? ''}
+                    onChange={(e) => assign.mutate(e.target.value || null)}
+                    disabled={assign.isPending}
+                    className="input-field flex-1 min-w-0 !py-2 text-sm"
+                >
+                    <option value="">Aucun dossier</option>
+                    {(folders ?? []).map((d) => (
+                        <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
+                </select>
+                {!creating && (
+                    <button type="button" onClick={() => setCreating(true)} className="tool-btn shrink-0" aria-label="Nouveau dossier" title="Nouveau dossier">
+                        <Icon name="plus" size={18} strokeWidth={2} />
+                    </button>
+                )}
+            </div>
+            {creating && (
+                <form onSubmit={submit} className="mt-2 flex flex-wrap items-center gap-2">
+                    <label htmlFor={`new-folder-${feed.id}`} className="sr-only">Nom du nouveau dossier</label>
+                    <input
+                        id={`new-folder-${feed.id}`}
+                        autoFocus
+                        value={name}
+                        maxLength={120}
+                        onChange={(e) => setName(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setCreating(false);
+                            }
+                        }}
+                        placeholder="Nom du dossier"
+                        className="input-field flex-1 min-w-0 !py-2 text-sm"
+                    />
+                    <button type="submit" disabled={!name.trim() || create.isPending} className={`${smallBtn} bg-nature text-on-nature hover:bg-nature-light`}>
+                        Créer
+                    </button>
+                    <button type="button" onClick={() => setCreating(false)} className={`${smallBtn} text-paper-white hover:bg-carbon-dark`}>
+                        Annuler
+                    </button>
+                </form>
+            )}
+            <p role="status" className="mt-1 min-h-0 text-xs text-danger empty:hidden">{error}</p>
+        </div>
     );
 }

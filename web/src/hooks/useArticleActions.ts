@@ -50,7 +50,7 @@ function bumpUnread(qc: QueryClient, feedId: string, delta: number) {
     );
 }
 
-/** Read / favorite actions with optimistic cache updates and rollback on error. */
+/** Read / favorite / "Plus tard" actions with optimistic cache updates and rollback on error. */
 export function useArticleActions() {
     const qc = useQueryClient();
 
@@ -82,8 +82,21 @@ export function useArticleActions() {
         onError: (_e, { id, next }) => patchArticle(qc, id, { is_favorite: !next }),
     });
 
+    const laterMutation = useMutation({
+        mutationFn: ({ id, on }: { id: string; on: boolean; prev?: string }) => articlesApi.setLater(id, on),
+        onMutate: ({ id, on }) => patchArticle(qc, id, { later_at: on ? new Date().toISOString() : undefined }),
+        onError: (_e, { id, prev }) => patchArticle(qc, id, { later_at: prev }),
+        // The queue, its counter and the sidebar views follow the server.
+        onSettled: () => {
+            qc.invalidateQueries({ queryKey: ['articles'] });
+            qc.invalidateQueries({ queryKey: ['articles', 'later-count'] });
+            qc.invalidateQueries({ queryKey: ['folders'] });
+        },
+    });
+
     const { mutate: mutateRead } = readMutation;
     const { mutate: mutateFavorite } = favoriteMutation;
+    const { mutate: mutateLater } = laterMutation;
 
     const setRead = useCallback(
         (a: Pick<Article, 'id' | 'feed_id'>, read: boolean) => mutateRead({ id: a.id, read, feedId: a.feed_id }),
@@ -98,5 +111,13 @@ export function useArticleActions() {
         [mutateFavorite],
     );
 
-    return useMemo(() => ({ setRead, toggleRead, toggleFavorite }), [setRead, toggleRead, toggleFavorite]);
+    const toggleLater = useCallback(
+        (a: Pick<Article, 'id' | 'later_at'>) => mutateLater({ id: a.id, on: !a.later_at, prev: a.later_at }),
+        [mutateLater],
+    );
+
+    return useMemo(
+        () => ({ setRead, toggleRead, toggleFavorite, toggleLater }),
+        [setRead, toggleRead, toggleFavorite, toggleLater],
+    );
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
-import { articlesApi, cursorAfter, type Article } from '../api/articles';
+import { articlesApi, cursorAfter, type Article, type MarkAllResult } from '../api/articles';
 import { feedsApi } from '../api/feeds';
 import { ArticleCard } from '../components/ArticleCard';
 import { ArticleRow } from '../components/ArticleRow';
@@ -10,10 +10,11 @@ import { TodayPanel } from '../components/TodayPanel';
 import { Onboarding } from '../components/Onboarding';
 import { Reader } from '../components/reader/Reader';
 import { Icon } from '../components/Icon';
+import { Toast } from '../components/Toast';
 import { findCachedArticle, useArticleActions } from '../hooks/useArticleActions';
 import { useLive } from '../hooks/useWebsocket';
 import { prefersReducedMotion, useIsMobile } from '../hooks/useIsMobile';
-import { useFeeds, useScopeLabel } from '../hooks/useFeeds';
+import { useFeeds, useLaterCount, useScopeLabel } from '../hooks/useFeeds';
 import { onMenuKeyDown, useDismiss } from '../hooks/useDismiss';
 import { usePrefs } from '../stores/prefsStore';
 import { useUI } from '../stores/uiStore';
@@ -76,26 +77,32 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
     const setView = usePrefs((s) => s.setView);
     const newCount = useLive((s) => s.newCount);
     const clearNew = useLive((s) => s.clearNew);
-    const { setRead, toggleRead, toggleFavorite } = useArticleActions();
+    const { setRead, toggleRead, toggleFavorite, toggleLater } = useArticleActions();
 
     const favorites = scope === 'favorites';
-    const feedId = favorites ? null : scope;
-    const unreadOnly = unreadPref && !favorites;
+    const later = scope === 'later';
+    // Favourites and "Plus tard" are saved sets: shown whole, read or not.
+    const savedSet = favorites || later;
+    const feedId = savedSet ? null : scope;
+    const unreadOnly = unreadPref && !savedSet;
+    const { data: laterCount } = useLaterCount();
     const { data: feeds } = useFeeds();
     // First launch: the onboarding panel takes the whole width until a feed exists.
     const noFeeds = feeds?.length === 0;
     const paneMode = !isMobile && view === 'list' && !noFeeds;
 
     const listKey = useMemo(
-        () => ['articles', { feedId, favorites, unread: unreadOnly }] as const,
-        [feedId, favorites, unreadOnly],
+        () => ['articles', { feedId, favorites, later, unread: unreadOnly }] as const,
+        [feedId, favorites, later, unreadOnly],
     );
 
     const { data, isPending, isError, refetch, isFetching, fetchNextPage, hasNextPage, isFetchingNextPage, isPlaceholderData } =
         useInfiniteQuery({
             queryKey: listKey,
             queryFn: ({ pageParam }) =>
-                articlesApi.list({ limit: PAGE_SIZE, cursor: pageParam || undefined, unread: unreadOnly, favorites, feedId }),
+                later
+                    ? articlesApi.listLater({ limit: PAGE_SIZE, cursor: pageParam || undefined, unread: unreadOnly })
+                    : articlesApi.list({ limit: PAGE_SIZE, cursor: pageParam || undefined, unread: unreadOnly, favorites, feedId }),
             initialPageParam: '' as string,
             getNextPageParam: (last) => (last.length < PAGE_SIZE ? undefined : cursorAfter(last[last.length - 1])),
             // Keep showing the previous list while another feed or filter loads.
@@ -230,17 +237,31 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
 
     const refreshMutation = useMutation({ mutationFn: () => feedsApi.refresh() });
 
+    // "Tout marquer comme lu" runs at once; a toast offers to undo it for 10 s.
+    const [toast, setToast] = useState<{ message: string; batch?: string } | null>(null);
+    const invalidateLists = useCallback(() => {
+        qc.invalidateQueries({ queryKey: ['articles'] });
+        qc.invalidateQueries({ queryKey: ['feeds'] });
+    }, [qc]);
     const markAllMutation = useMutation({
-        mutationFn: () => (feedId ? articlesApi.markAllRead(feedId) : articlesApi.markAllReadGlobal()),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['articles'] });
-            qc.invalidateQueries({ queryKey: ['feeds'] });
+        mutationFn: (): Promise<MarkAllResult> => (feedId ? articlesApi.markAllRead(feedId) : articlesApi.markAllReadGlobal()),
+        onSuccess: ({ count, batch_at }) => {
+            invalidateLists();
+            if (count > 0 && batch_at) {
+                const s = count > 1 ? 's' : '';
+                setToast({ message: `${count} article${s} marqué${s} comme lu${s}`, batch: batch_at });
+            }
         },
     });
-    const markAll = () => {
-        if (window.confirm(`Marquer ${unreadTotal} article${unreadTotal > 1 ? 's' : ''} comme lu${unreadTotal > 1 ? 's' : ''} ?`)) {
-            markAllMutation.mutate();
-        }
+    const undoMutation = useMutation({
+        mutationFn: (batch: string) => articlesApi.undoMarkRead(batch),
+        onSuccess: invalidateLists,
+        onError: () => setToast({ message: 'Impossible d’annuler : le délai est dépassé' }),
+    });
+    const markAll = () => markAllMutation.mutate();
+    const undoMarkAll = () => {
+        if (toast?.batch) undoMutation.mutate(toast.batch);
+        setToast(null);
     };
 
     const showNew = () => {
@@ -308,9 +329,12 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
         return () => window.removeEventListener('keydown', onKey);
     }, [hidden, openId, articles, hasNextPage, fetchNextPage, openReader, toggleRead, toggleFavorite, setUnreadOnly, unreadPref, refreshMutation, openDialog]);
 
+    const waiting = laterCount ?? articles.length;
     const subtitle = favorites
         ? `${articles.length}${hasNextPage ? '+' : ''} favori${articles.length > 1 ? 's' : ''}`
-        : currentFeed?.fetch_error
+        : later
+          ? `${waiting} article${waiting > 1 ? 's' : ''} en attente`
+          : currentFeed?.fetch_error
           ? 'Ce flux ne se met plus à jour'
           : unreadTotal === 0
             ? 'Tout est lu'
@@ -324,7 +348,7 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
         </p>
     );
 
-    const filter = !favorites && (
+    const filter = !savedSet && (
         <div className={`segmented shrink-0 ${paneMode ? '!p-0.5 [&>button]:!min-h-8 [&>button]:!px-2 [&>button]:!text-[12px]' : ''}`} role="group" aria-label="Articles affichés">
             <button aria-pressed={unreadPref} onClick={() => setUnreadOnly(true)}>Non lus</button>
             <button aria-pressed={!unreadPref} onClick={() => setUnreadOnly(false)}>Tous</button>
@@ -359,7 +383,7 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                     <div className="mt-1">{subtitleEl}</div>
                 </div>
                 {searchButton}
-                <MoreMenu favorites={favorites} unreadTotal={unreadTotal} onRefresh={() => refreshMutation.mutate()} onMarkAll={markAll} view={view} setView={setView} />
+                <MoreMenu savedSet={savedSet} unreadTotal={unreadTotal} onRefresh={() => refreshMutation.mutate()} onMarkAll={markAll} view={view} setView={setView} />
             </div>
             <div className="flex items-center px-5 pt-2.5 pb-3">{filter}</div>
         </header>
@@ -384,8 +408,8 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                         <button onClick={() => refreshMutation.mutate()} disabled={refreshMutation.isPending} className="tool-btn" aria-label="Actualiser les flux" title="Actualiser (r)">
                             <Icon name="refresh" size={19} className={refreshMutation.isPending ? 'animate-spin' : ''} />
                         </button>
-                        {!favorites && unreadTotal > 0 && (
-                            <button onClick={markAll} className="tool-btn" aria-label="Tout marquer comme lu" title="Tout marquer comme lu">
+                        {!savedSet && unreadTotal > 0 && (
+                            <button onClick={markAll} disabled={markAllMutation.isPending} className="tool-btn" aria-label="Tout marquer comme lu" title="Tout marquer comme lu">
                                 <Icon name="checkAll" size={19} />
                             </button>
                         )}
@@ -480,6 +504,7 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                                                         onOpen={openReader}
                                                         onToggleRead={toggleRead}
                                                         onToggleFavorite={toggleFavorite}
+                                                        onToggleLater={toggleLater}
                                                     />
                                                 ))}
                                             </div>
@@ -500,6 +525,7 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                                                     onOpen={openReader}
                                                     onToggleRead={toggleRead}
                                                     onToggleFavorite={toggleFavorite}
+                                                    onToggleLater={toggleLater}
                                                 />
                                             ))}
                                         </section>
@@ -518,21 +544,23 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                     ) : (
                         <div className="flex flex-col items-center justify-center py-20 text-center px-8 gap-3">
                             <span aria-hidden="true" className="w-16 h-16 rounded-full bg-nature-soft text-nature flex items-center justify-center">
-                                <Icon name={favorites ? 'star' : 'check'} size={28} strokeWidth={2} />
+                                <Icon name={favorites ? 'star' : later ? 'clock' : 'check'} size={28} strokeWidth={2} />
                             </span>
                             <p className="text-paper-white font-serif text-2xl font-semibold">
-                                {favorites ? 'Aucun favori' : unreadOnly && (feeds?.length ?? 0) > 0 ? 'Tout est lu' : 'Aucun article'}
+                                {favorites ? 'Aucun favori' : later ? 'Rien en attente' : unreadOnly && (feeds?.length ?? 0) > 0 ? 'Tout est lu' : 'Aucun article'}
                             </p>
                             <p className="text-paper-muted text-sm max-w-xs">
                                 {favorites
                                     ? 'Touchez l’étoile d’un article pour le retrouver ici.'
-                                    : unreadOnly && (feeds?.length ?? 0) > 0
+                                    : later
+                                      ? 'Touchez l’horloge d’un article pour le garder ici et le lire plus tard.'
+                                      : unreadOnly && (feeds?.length ?? 0) > 0
                                       ? 'Les nouveaux articles apparaîtront ici.'
                                       : 'Ajoutez un flux pour commencer.'}
                             </p>
                             {unreadOnly && (feeds?.length ?? 0) > 0 ? (
                                 <button onClick={() => setUnreadOnly(false)} className="btn-secondary mt-2">Voir tous les articles</button>
-                            ) : !favorites && (feeds?.length ?? 0) === 0 ? (
+                            ) : !savedSet && (feeds?.length ?? 0) === 0 ? (
                                 <button onClick={() => openDialog('add')} className="btn-primary mt-2">Ajouter un flux</button>
                             ) : null}
                         </div>
@@ -568,20 +596,31 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                 </div>
             )}
             {!paneMode && reader}
+            {/* Kept while the feeds page or focus mode covers the list: the undo window keeps running. */}
+            {toast && (
+                <Toast
+                    key={toast.batch ?? toast.message}
+                    message={toast.message}
+                    actionLabel={toast.batch ? 'Annuler' : undefined}
+                    onAction={toast.batch ? undoMarkAll : undefined}
+                    onClose={() => setToast(null)}
+                />
+            )}
         </div>
     );
 }
 
 /** "⋯" menu of the list header on phones. */
 function MoreMenu({
-    favorites,
+    savedSet,
     unreadTotal,
     onRefresh,
     onMarkAll,
     view,
     setView,
 }: {
-    favorites: boolean;
+    /** Favourites or "Plus tard": nothing to mark as read in bulk. */
+    savedSet: boolean;
     unreadTotal: number;
     onRefresh: () => void;
     onMarkAll: () => void;
@@ -613,7 +652,7 @@ function MoreMenu({
                         <Icon name="refresh" size={19} className="text-paper-muted" />
                         Actualiser les flux
                     </button>
-                    {!favorites && unreadTotal > 0 && (
+                    {!savedSet && unreadTotal > 0 && (
                         <button role="menuitem" className={item} onClick={run(onMarkAll)}>
                             <Icon name="checkAll" size={19} className="text-paper-muted" />
                             Tout marquer comme lu

@@ -91,13 +91,25 @@ pub fn router(state: State) -> Router {
         .route("/articles/", get(api::list_articles))
         .route("/articles/search", get(api::search_articles))
         .route("/articles/read-all", post(api::mark_all_read))
+        .route("/articles/read-all/undo", post(api::undo_mark_read))
         .route("/articles/favorites", get(api::list_favorites))
+        .route("/articles/later", get(api::list_later))
+        .route("/articles/later/count", get(api::later_count))
         .route("/articles/{id}", get(api::get_article))
         .route(
             "/articles/{id}/read",
             post(api::mark_read).delete(api::mark_unread),
         )
         .route("/articles/{id}/favorite", post(api::toggle_favorite))
+        .route(
+            "/articles/{id}/later",
+            post(api::add_later).delete(api::remove_later),
+        )
+        .route("/folders", get(api::list_folders).post(api::create_folder))
+        .route(
+            "/folders/{id}",
+            axum::routing::patch(api::update_folder).delete(api::delete_folder),
+        )
         .nest("/admin", admin)
         .route_layer(mw::from_fn_with_state(
             state.clone(),
