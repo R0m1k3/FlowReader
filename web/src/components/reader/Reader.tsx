@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSwipeable } from 'react-swipeable';
 import { articlesApi, type Article } from '../../api/articles';
-import { useArticleActions } from '../../hooks/useArticleActions';
+import { prefetchArticle, useArticleActions } from '../../hooks/useArticleActions';
 import { usePrefs } from '../../stores/prefsStore';
 import { formatLong, readingTimeLabel } from '../../lib/format';
 import { prepareArticleHtml } from '../../lib/html';
@@ -86,6 +86,7 @@ export function Reader({
     const titleRef = useRef<HTMLHeadingElement>(null);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [imgFailed, setImgFailed] = useState(false);
+    const [imgLoaded, setImgLoaded] = useState(false);
     // Only the rounded minutes live in state: scrolling re-renders once a minute at most.
     const [remaining, setRemaining] = useState<number | null>(() => remainingMinutes(listArticle.reading_time, 0));
 
@@ -105,10 +106,7 @@ export function Reader({
     // Prefetch the next article so "next" is instant.
     useEffect(() => {
         if (!next) return;
-        const t = window.setTimeout(() => {
-            qc.prefetchQuery({ queryKey: ['article', next.id], queryFn: () => articlesApi.get(next.id), staleTime: 5 * 60 * 1000 });
-            if (next.image_url) new Image().src = next.image_url;
-        }, 500);
+        const t = window.setTimeout(() => prefetchArticle(qc, next), 500);
         return () => window.clearTimeout(t);
     }, [next, qc]);
 
@@ -268,7 +266,7 @@ export function Reader({
             ref={scrollRef}
             className={
                 overlay
-                    ? 'fixed inset-0 z-50 overflow-y-auto overscroll-contain bg-carbon-light md:bg-nature-dark/45 md:backdrop-blur-sm animate-fade-in'
+                    ? 'fixed inset-0 z-50 overflow-y-auto overscroll-contain bg-carbon-light md:bg-transparent'
                     : 'h-full overflow-y-auto overscroll-contain bg-carbon-light'
             }
             onMouseDown={(e) => {
@@ -276,6 +274,8 @@ export function Reader({
                 if (overlay && e.target === e.currentTarget) onClose();
             }}
         >
+            {/* Veil (desktop): plain colour, no blur; only it fades in, never the card. */}
+            {overlay && <div aria-hidden="true" className="hidden md:block fixed inset-0 bg-nature-dark/50 pointer-events-none animate-veil-in" />}
             <article
                 {...swipe}
                 role={overlay ? 'dialog' : undefined}
@@ -283,7 +283,7 @@ export function Reader({
                 aria-labelledby="reader-title"
                 className={
                     overlay
-                        ? `relative mx-auto w-full max-w-3xl ${hasToc ? 'xl:max-w-[calc(48rem+232px)]' : ''} min-h-full md:min-h-0 md:my-10 bg-carbon-light md:rounded-3xl md:shadow-[var(--shadow-float)] overflow-clip animate-rise flex flex-col`
+                        ? 'relative mx-auto w-full max-w-3xl xl:max-w-[calc(48rem+232px)] min-h-full md:min-h-0 md:my-10 bg-carbon-light md:rounded-3xl md:shadow-[var(--shadow-float)] overflow-clip animate-slide-up flex flex-col'
                         : 'min-h-full flex flex-col'
                 }
                 style={style}
@@ -361,10 +361,17 @@ export function Reader({
                     </div>
                 </div>
 
-                {/* With a table of contents (≥1280px), the article and a 200px column share the width. */}
+                {/* Wide enough, the article and a 200px table-of-contents column share the width: from
+                    1280px in the card, from 1700px in the pane (narrower, the pane would leave too little
+                    text). The columns are always kept (the second one empty without a table of contents),
+                    so the text width never jumps when the body arrives. */}
                 <div
-                    className={hasToc ? 'w-full mx-auto xl:grid xl:grid-cols-[minmax(0,1fr)_200px] xl:gap-x-8 xl:pr-8' : 'w-full'}
-                    style={hasToc ? { maxWidth: `calc(${MEASURES[width]} + 4rem + 232px)` } : undefined}
+                    className={`w-full mx-auto ${
+                        overlay
+                            ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_200px] xl:gap-x-8 xl:pr-8'
+                            : 'min-[1700px]:grid min-[1700px]:grid-cols-[minmax(0,1fr)_200px] min-[1700px]:gap-x-8 min-[1700px]:pr-8'
+                    }`}
+                    style={{ maxWidth: `calc(${MEASURES[width]} + 4rem + 232px)` }}
                 >
                     <div className="w-full px-5 md:px-8 pt-6 md:pt-10 pb-10 mx-auto" style={{ maxWidth: `calc(${MEASURES[width]} + 4rem)` }}>
                         <header>
@@ -390,34 +397,38 @@ export function Reader({
                             <AiSummary articleId={listArticle.id} summary={article.ai_summary} />
                         </header>
 
+                        {/* The space is reserved (16:9) so the text doesn't move when the image arrives. */}
                         {showImage && (
-                            <img
-                                src={listArticle.image_url}
-                                alt=""
-                                fetchPriority="high"
-                                decoding="async"
-                                referrerPolicy="no-referrer"
-                                className="mt-7 w-full max-h-[48vh] object-cover rounded-2xl bg-carbon-dark"
-                                onError={() => setImgFailed(true)}
-                            />
+                            <div className="mt-7 aspect-[16/9] max-h-[48vh] w-full overflow-hidden rounded-2xl bg-carbon-dark">
+                                <img
+                                    src={listArticle.image_url}
+                                    alt=""
+                                    fetchPriority="high"
+                                    decoding="async"
+                                    referrerPolicy="no-referrer"
+                                    className={`h-full w-full object-cover transition-opacity duration-200 ${imgLoaded ? 'opacity-100' : 'opacity-0'}`}
+                                    onLoad={() => setImgLoaded(true)}
+                                    onError={() => setImgFailed(true)}
+                                />
+                            </div>
                         )}
 
                         <div className="mt-7">
                             {detail ? (
                                 html ? (
-                                    <div ref={contentRef} className="magazine-content" dangerouslySetInnerHTML={{ __html: html }} />
+                                    <div ref={contentRef} className="magazine-content animate-content-in" dangerouslySetInnerHTML={{ __html: html }} />
                                 ) : (
-                                    <p className="text-paper-muted">Ce flux ne publie que le titre de l’article.</p>
+                                    <p className="text-paper-muted animate-content-in">Ce flux ne publie que le titre de l’article.</p>
                                 )
                             ) : isError ? (
-                                <p role="alert" className="text-paper-muted">
+                                <p role="alert" className="text-paper-muted animate-content-in">
                                     Impossible de charger l’article.{' '}
                                     <button className="text-nature underline" onClick={() => refetch()}>Réessayer</button>
                                 </p>
                             ) : (
                                 <div className="space-y-4" aria-busy="true" aria-label="Chargement de l'article">
                                     {[92, 100, 85, 97, 60].map((w, i) => (
-                                        <div key={i} className="h-4 rounded bg-carbon-dark animate-pulse" style={{ width: `${w}%` }} />
+                                        <div key={i} className="h-4 rounded bg-carbon-dark/60 animate-pulse" style={{ width: `${w}%` }} />
                                     ))}
                                 </div>
                             )}
@@ -458,6 +469,7 @@ export function Reader({
                             entries={toc}
                             contentRef={contentRef}
                             scrollRef={scrollRef}
+                            visibility={overlay ? 'hidden xl:block' : 'hidden min-[1700px]:block'}
                             remaining={remaining !== null ? `~${remaining} min restante${remaining > 1 ? 's' : ''}` : undefined}
                         />
                     )}

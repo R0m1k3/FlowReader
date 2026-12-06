@@ -501,6 +501,11 @@
   .animate-bounce-slow { animation: bounce-slow 3s infinite; }
   .animate-shake { animation: shake 0.4s ease-in-out; }
   .animate-slide-in { animation: slide-in 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  /* Reader opening: the card only moves (never translucent), the veil and the body only fade. */
+  .animate-slide-up { animation: slide-up 0.26s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .animate-veil-in { animation: fade-in 0.18s ease-out both; }
+  .animate-content-in { animation: fade-in 0.16s ease-out both; }
+  .animate-pane-in { animation: pane-in 0.18s ease-out both; }
 
   @keyframes fade-in {
     from { opacity: 0; }
@@ -509,6 +514,15 @@
   @keyframes rise {
     from { opacity: 0; transform: translateY(16px); }
     to   { opacity: 1; transform: translateY(0); }
+  }
+  /* `to: none` (not translateY(0)) so the filled end state creates no containing block. */
+  @keyframes slide-up {
+    from { transform: translateY(14px) scale(0.985); }
+    to   { transform: none; }
+  }
+  @keyframes pane-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: none; }
   }
   @keyframes bounce-slow {
     0%, 100% { transform: translateY(-5%); animation-timing-function: cubic-bezier(0.8, 0, 1, 1); }

@@ -1,6 +1,7 @@
 import { memo, useState } from 'react';
 import { useSwipeable } from 'react-swipeable';
 import type { Article } from '../api/articles';
+import { usePrefetchOnHover } from '../hooks/useArticleActions';
 import { formatRelative, readingTimeLabel } from '../lib/format';
 import { FeedAvatar } from './FeedAvatar';
 import { FeedCoverFallback } from './FeedCoverFallback';
@@ -21,6 +22,7 @@ interface ArticleCardProps {
 /** Magazine view: a card with a large cover. Same gestures as the list rows. */
 function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorite, onToggleLater }: ArticleCardProps) {
     const [offset, setOffset] = useState(0);
+    const prefetch = usePrefetchOnHover(article);
     const [imgFailed, setImgFailed] = useState(false);
     const [imgLoaded, setImgLoaded] = useState(false);
 
@@ -58,6 +60,7 @@ function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorit
 
             <article
                 {...swipe}
+                {...prefetch}
                 className="group relative z-10 flex flex-col h-full overflow-hidden rounded-2xl bg-carbon-light border border-line transition-[background-color,border-color,box-shadow] hover:bg-carbon hover:shadow-[var(--shadow-soft)] hover:border-nature/40 focus-within:bg-carbon focus-within:border-nature/40"
                 style={{
                     transform: offset ? `translateX(${offset}px)` : undefined,

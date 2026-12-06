@@ -195,7 +195,9 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
     // Keep the open article visible in the list column.
     useEffect(() => {
         if (!paneMode || openIndex < 0) return;
-        listRef.current?.querySelector(`[data-index="${openIndex}"]`)?.scrollIntoView({ block: 'nearest' });
+        listRef.current
+            ?.querySelector(`[data-index="${openIndex}"]`)
+            ?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
     }, [paneMode, openIndex]);
 
     // ---------- Infinite scroll (prefetch well before the end) ----------
@@ -584,7 +586,11 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
 
             {paneMode && (
                 <div className="flex-1 min-w-0 min-h-0 bg-carbon-light">
-                    {reader || (
+                    {/* The reader enters with a short fade; the today panel appears as is. Not keyed by
+                        article: going to the next one swaps the content without replaying it. */}
+                    {reader ? (
+                        <div className="h-full animate-pane-in">{reader}</div>
+                    ) : (
                         <TodayPanel
                             articles={articles}
                             hasMore={!!hasNextPage}
