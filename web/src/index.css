@@ -144,7 +144,56 @@
 /* Same for list rows, which are much shorter than cards. */
 @utility cv-row {
   content-visibility: auto;
-  contain-intrinsic-size: auto 150px;
+  contain-intrinsic-size: auto 110px;
+}
+
+/* Text clamps of the dense list: two-line titles, one-line excerpts. */
+@utility clamp-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+@utility clamp-excerpt {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Day group header of the article list, stuck under the list header
+   (whose measured height DashboardPage exposes as --list-head-h). */
+@utility date-group {
+  position: sticky;
+  top: var(--list-head-h, 0px);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 20px;
+  background: var(--color-carbon);
+  border-bottom: 1px solid var(--color-line);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-paper-muted);
+}
+
+/* Card actions: shown on hover and keyboard focus with a pointer,
+   always shown on touch screens (no hover to reveal them). */
+@utility hover-actions {
+  opacity: 0;
+  transition: opacity 0.15s;
+  .group:hover &,
+  .group:focus-within & {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    opacity: 1;
+  }
 }
 
 /* Room for the home indicator under fixed bottom bars (iOS). */
@@ -159,6 +208,15 @@
    Base
    ============================================================ */
 @layer base {
+  /* Density and layout tokens (not colours: the palette lives in @theme). */
+  :root {
+    --row-py: 8px;
+    --thumb-w: 56px;
+    --thumb-h: 42px;
+    --reader-measure: 68ch;
+    --sidebar-w: 248px;
+  }
+
   *,
   *::before,
   *::after {

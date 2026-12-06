@@ -3,6 +3,7 @@ import { useSwipeable } from 'react-swipeable';
 import type { Article } from '../api/articles';
 import { formatRelative, readingTimeLabel } from '../lib/format';
 import { FeedAvatar } from './FeedAvatar';
+import { FeedCoverFallback } from './FeedCoverFallback';
 import { Icon } from './Icon';
 import { summaryText } from '../lib/summary';
 
@@ -13,16 +14,6 @@ interface ArticleCardProps {
     onOpen: (article: Article) => void;
     onToggleRead: (article: Article) => void;
     onToggleFavorite: (article: Article) => void;
-}
-
-/** Initial-letter cover used when a feed provides no image (no third-party fallback). */
-function CoverFallback({ title, feed }: { title: string; feed?: string }) {
-    const initial = (feed || title).trim().charAt(0).toUpperCase();
-    return (
-        <div className="w-full h-full bg-nature-soft flex items-center justify-center" aria-hidden="true">
-            <span className="font-serif text-nature/50 text-7xl leading-none select-none">{initial}</span>
-        </div>
-    );
 }
 
 /** Magazine view: a card with a large cover. Same gestures as the list rows. */
@@ -65,7 +56,7 @@ function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorit
 
             <article
                 {...swipe}
-                className="group relative z-10 flex flex-col h-full overflow-hidden rounded-2xl bg-carbon-light border border-line transition-[border-color,box-shadow] hover:border-nature/40 focus-within:border-nature/40"
+                className="group relative z-10 flex flex-col h-full overflow-hidden rounded-2xl bg-carbon-light border border-line transition-[background-color,border-color,box-shadow] hover:bg-carbon hover:shadow-[var(--shadow-soft)] hover:border-nature/40 focus-within:bg-carbon focus-within:border-nature/40"
                 style={{
                     transform: offset ? `translateX(${offset}px)` : undefined,
                     transition: offset ? 'none' : 'transform 0.35s cubic-bezier(0.2,0.8,0.2,1)',
@@ -87,7 +78,7 @@ function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorit
                             onError={() => setImgFailed(true)}
                         />
                     ) : (
-                        <CoverFallback title={article.title} feed={article.feed_title} />
+                        <FeedCoverFallback feedId={article.feed_id} feedTitle={article.feed_title} title={article.title} />
                     )}
                 </div>
 
@@ -129,7 +120,8 @@ function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorit
                         )}
                         <span>{readingTimeLabel(article.reading_time)}</span>
                         <span className="flex-1" />
-                        <div className="relative z-10 flex items-center -mr-2">
+                        {/* Hover / keyboard focus only with a pointer; always shown on touch screens */}
+                        <div className="hover-actions relative z-10 flex items-center -mr-2">
                             <button
                                 onClick={() => onToggleRead(article)}
                                 className="tool-btn"

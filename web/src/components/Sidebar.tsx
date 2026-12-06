@@ -1,12 +1,35 @@
 import { useRef, useState } from 'react';
 import { useAuthStore } from '../stores/authStore';
-import { usePrefs } from '../stores/prefsStore';
+import { usePrefs, type ThemePref } from '../stores/prefsStore';
 import { useUI } from '../stores/uiStore';
 import { useFeeds, useTotalUnread } from '../hooks/useFeeds';
 import { useLogout } from '../hooks/useLogout';
 import { onMenuKeyDown, useDismiss } from '../hooks/useDismiss';
 import { Icon } from './Icon';
 import { FeedAvatar } from './FeedAvatar';
+
+const THEMES: { value: ThemePref; label: string }[] = [
+    { value: 'light', label: 'Clair' },
+    { value: 'sepia', label: 'Sépia' },
+    { value: 'dark', label: 'Sombre' },
+    { value: 'system', label: 'Auto' },
+];
+
+/** "michael.dupont@…" → "MD", "michael@…" → "M". */
+function initials(email?: string) {
+    const parts = (email ?? '').split('@')[0].split(/[._-]+/).filter(Boolean);
+    return parts.slice(0, 2).map((p) => p.charAt(0).toUpperCase()).join('') || '?';
+}
+
+/** Left / right arrows move between the buttons of a segmented control. */
+function onSegmentKeyDown(e: React.KeyboardEvent<HTMLElement>) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button'));
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (i < 0) return;
+    e.preventDefault();
+    items[(i + (e.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length].focus();
+}
 
 function isDarkNow(theme: string) {
     return theme === 'dark' || (theme === 'system' && document.documentElement.classList.contains('dark'));
@@ -112,8 +135,66 @@ export function Sidebar() {
                 </ul>
             </div>
 
-            <div className="mt-auto pt-3 border-t border-line flex items-center gap-1 pl-2">
-                <span className="flex-1 min-w-0 text-[13px] text-paper-muted truncate">{user?.email}</span>
+            <div className="relative mt-auto -mx-3.5 -mb-3 px-3 py-2.5 border-t border-line flex items-center gap-1">
+                <div className="flex-1 min-w-0">
+                    <button
+                        ref={menuBtn}
+                        onClick={() => setMenuOpen((o) => !o)}
+                        className="w-full flex items-center gap-2 h-[52px] px-2 rounded-xl text-left hover:bg-carbon-dark aria-expanded:bg-carbon-dark transition-colors"
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        title={user?.email ? `${user.email} · Apparence et flux` : 'Apparence et flux'}
+                    >
+                        <span aria-hidden="true" className="w-8 h-8 shrink-0 rounded-full bg-nature-soft text-nature flex items-center justify-center text-xs font-bold">
+                            {initials(user?.email)}
+                        </span>
+                        {/* Two single lines, truncated: the row height never changes. */}
+                        <span className="flex-1 min-w-0">
+                            <span className="block truncate text-[13px] leading-[18px] text-paper-white">{user?.email}</span>
+                            <span className="block truncate text-xs leading-4 text-paper-muted">Apparence et flux</span>
+                        </span>
+                        <Icon name="chevronUp" size={16} className="shrink-0 text-paper-muted" />
+                    </button>
+                    {menuOpen && (
+                        <div ref={menuPanel} className="absolute left-3 right-3 bottom-full mb-1 z-50 surface-card p-1.5 animate-fade-in">
+                            <div className="px-1.5 pt-1.5 pb-2">
+                                <p id="appearance-label" className="mb-1.5 text-xs font-semibold text-paper-muted">Apparence</p>
+                                {/* Content-sized options share the spare width, so long labels
+                                    ("Sombre") keep the same breathing room as short ones. */}
+                                <div className="segmented w-full !gap-1" role="group" aria-labelledby="appearance-label" onKeyDown={onSegmentKeyDown}>
+                                    {THEMES.map((t) => (
+                                        <button
+                                            key={t.value}
+                                            type="button"
+                                            className="flex-auto !px-1.5 !text-[12px]"
+                                            aria-pressed={theme === t.value}
+                                            autoFocus={theme === t.value}
+                                            onClick={() => setTheme(t.value)}
+                                        >
+                                            {t.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            <div className="my-1 border-t border-line" role="separator" />
+                            <div role="menu" aria-label="Options" onKeyDown={onMenuKeyDown}>
+                                <button role="menuitem" className={menuItem} onClick={() => { setMenuOpen(false); openDialog('manage'); }}>
+                                    Gérer mes flux
+                                </button>
+                                <a role="menuitem" href="/api/v1/feeds/export/opml" className={menuItem} onClick={() => setMenuOpen(false)}>
+                                    Exporter mes flux (OPML)
+                                </a>
+                                <button role="menuitem" className={menuItem} onClick={() => { setMenuOpen(false); openDialog('help'); }}>
+                                    Raccourcis clavier
+                                </button>
+                                <div className="my-1 border-t border-line" role="separator" />
+                                <button role="menuitem" className={`${menuItem} !text-danger hover:!bg-danger/10`} onClick={() => logout.mutate()}>
+                                    Se déconnecter
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                </div>
                 <button
                     onClick={() => setTheme(dark ? 'light' : 'dark')}
                     className="tool-btn"
@@ -122,42 +203,6 @@ export function Sidebar() {
                 >
                     <Icon name={dark ? 'sun' : 'moon'} size={18} />
                 </button>
-                <div className="relative">
-                    <button
-                        ref={menuBtn}
-                        onClick={() => setMenuOpen((o) => !o)}
-                        className="tool-btn"
-                        aria-haspopup="menu"
-                        aria-expanded={menuOpen}
-                        aria-label="Plus d’options"
-                        title="Plus d’options"
-                    >
-                        <Icon name="more" size={20} />
-                    </button>
-                    {menuOpen && (
-                        <div
-                            ref={menuPanel}
-                            role="menu"
-                            aria-label="Options"
-                            onKeyDown={onMenuKeyDown}
-                            className="absolute right-0 bottom-full mb-2 z-50 w-60 surface-card p-1.5 animate-fade-in"
-                        >
-                            <button role="menuitem" autoFocus className={menuItem} onClick={() => { setMenuOpen(false); openDialog('manage'); }}>
-                                Gérer mes flux
-                            </button>
-                            <a role="menuitem" href="/api/v1/feeds/export/opml" className={menuItem} onClick={() => setMenuOpen(false)}>
-                                Exporter mes flux (OPML)
-                            </a>
-                            <button role="menuitem" className={menuItem} onClick={() => { setMenuOpen(false); openDialog('help'); }}>
-                                Raccourcis clavier
-                            </button>
-                            <div className="my-1 border-t border-line" role="separator" />
-                            <button role="menuitem" className={`${menuItem} !text-danger hover:!bg-danger/10`} onClick={() => logout.mutate()}>
-                                Se déconnecter
-                            </button>
-                        </div>
-                    )}
-                </div>
             </div>
         </nav>
     );
