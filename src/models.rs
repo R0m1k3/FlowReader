@@ -170,6 +170,7 @@ pub struct ArticleFilter {
     pub unread_only: bool,
     pub favorites_only: bool,
     pub later_only: bool,
+    pub exclude_later: bool,
     pub cursor: Option<ArticleCursor>,
     pub limit: i64,
 }
