@@ -702,6 +702,8 @@ pub struct ListQuery {
     limit: Option<String>,
     cursor: Option<String>,
     unread: Option<String>,
+    exclude_later: Option<String>,
+    favorites: Option<String>,
     q: Option<String>,
     offset: Option<String>,
 }
@@ -732,6 +734,7 @@ async fn list(state: &State, user: &User, q: &ListQuery, mut f: ArticleFilter) -
     };
     f.user_id = user.id;
     f.cursor = cursor;
+    f.exclude_later = q.exclude_later.as_deref() == Some("true") && !f.later_only;
     f.limit = parse_limit(q.limit.as_deref());
     f.unread_only = f.unread_only || q.unread.as_deref() == Some("true");
     match repo::list_articles(&state.pool, &f).await {
@@ -792,14 +795,31 @@ pub async fn later_count(
     }
 }
 
-async fn set_later(state: State, user: User, id: String, later: bool) -> Response {
+async fn set_later(
+    state: State,
+    user: User,
+    id: String,
+    later: bool,
+    expected: Option<DateTime<Utc>>,
+) -> Response {
     let id = match parse_id(&id, "article") {
         Ok(id) => id,
         Err(e) => return e,
     };
-    match repo::set_later(&state.pool, id, user.id, later).await {
-        Ok(true) => ok(json!({ "is_later": later })),
-        Ok(false) => error(StatusCode::NOT_FOUND, "Article not found"),
+    match repo::set_later(&state.pool, id, user.id, later, expected).await {
+        Ok(Some(res)) => {
+            if res.changed {
+                state.hub.send_to_user(
+                    user.id,
+                    "article_updated",
+                    json!({ "id": id, "later_at": res.later_at }),
+                );
+            }
+            ok(
+                json!({ "is_later": res.later_at.is_some(), "changed": res.changed, "later_at": res.later_at }),
+            )
+        }
+        Ok(None) => error(StatusCode::NOT_FOUND, "Article not found"),
         Err(e) => internal("setting later", e, "Failed to update article"),
     }
 }
@@ -809,15 +829,21 @@ pub async fn add_later(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> Response {
-    set_later(state, user, id, true).await
+    set_later(state, user, id, true, None).await
+}
+
+#[derive(Deserialize)]
+pub struct RemoveLaterQuery {
+    if_later_at: Option<DateTime<Utc>>,
 }
 
 pub async fn remove_later(
     AxState(state): AxState<State>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
+    Query(query): Query<RemoveLaterQuery>,
 ) -> Response {
-    set_later(state, user, id, false).await
+    set_later(state, user, id, false, query.if_later_at).await
 }
 
 pub async fn list_feed_articles(
@@ -863,6 +889,8 @@ pub async fn search_articles(
         query,
         parse_limit(q.limit.as_deref()),
         offset,
+        q.unread.as_deref() == Some("true"),
+        q.favorites.as_deref() == Some("true"),
     )
     .await
     {

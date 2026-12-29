@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { articlesApi, type Article } from '../api/articles';
 import { useUI } from '../stores/uiStore';
 import { formatRelative } from '../lib/format';
@@ -9,6 +9,8 @@ import { FeedAvatar } from './FeedAvatar';
 import { Icon } from './Icon';
 import { summaryText } from '../lib/summary';
 
+const PAGE_SIZE = 30;
+const MAX_OFFSET = 10_000;
 const RECENT_KEY = 'flowreader-recent-searches';
 
 function loadRecent(): string[] {
@@ -127,16 +129,27 @@ export function SearchPanel() {
     }, [input]);
 
     // Keyed under 'articles' so read / favorite updates are patched in.
-    const { data: results, isFetching, isError } = useQuery({
-        queryKey: ['articles', 'search', q],
-        queryFn: () => articlesApi.search(q, 30),
-        enabled: q.length >= 2,
-        placeholderData: keepPreviousData,
-        staleTime: 30 * 1000,
+    const waiting = input.trim() !== q;
+    const { data, isFetching, isError, isFetchNextPageError, fetchNextPage, hasNextPage, refetch } = useInfiniteQuery({
+        queryKey: ['articles', 'search', q, filter],
+        initialPageParam: 0,
+        queryFn: ({ pageParam, signal }) => articlesApi.search(q, PAGE_SIZE, pageParam, filter, signal),
+        enabled: !waiting && q.length >= 2,
+        getNextPageParam: (last, _pages, offset) =>
+            last.length === PAGE_SIZE && offset + last.length <= MAX_OFFSET ? offset + last.length : undefined,
+        staleTime: 0,
+        refetchOnMount: 'always',
     });
-    const found = q.length >= 2 ? (results ?? []) : [];
-    // Filters apply to the loaded results, on the client.
-    const hits = found.filter((a) => (filter === 'unread' ? !a.is_read : filter === 'favorites' ? a.is_favorite : true));
+    const limitReached = !hasNextPage && data?.pages.at(-1)?.length === PAGE_SIZE;
+    const hits = useMemo(() => {
+        if (waiting || !data) return [];
+        const seen = new Set<string>();
+        return data.pages.flat().filter((a) => {
+            if (seen.has(a.id) || (filter === 'unread' && a.is_read) || (filter === 'favorites' && !a.is_favorite)) return false;
+            seen.add(a.id);
+            return true;
+        });
+    }, [waiting, data, filter]);
     const terms = useMemo(() => searchTerms(q), [q]);
 
     // Layout effect: its cleanup must run before a reader opened from a result
@@ -173,6 +186,8 @@ export function SearchPanel() {
         if (e.key === 'Escape') {
             e.preventDefault();
             close();
+        } else if (e.target !== inputRef.current || e.nativeEvent.isComposing) {
+            return;
         } else if (e.key === 'ArrowDown' && hits.length) {
             e.preventDefault();
             setActive((i) => Math.min(hits.length - 1, i + 1));
@@ -227,7 +242,7 @@ export function SearchPanel() {
                 </div>
 
                 <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-                    {q.length < 2 ? (
+                    {input.trim().length < 2 ? (
                         recent.length > 0 ? (
                             <div>
                                 <h2 className="font-sans px-5 pt-4 pb-2 text-[13px] font-semibold text-paper-muted">Recherches récentes</h2>
@@ -248,28 +263,12 @@ export function SearchPanel() {
                         ) : (
                             <p className="px-6 py-10 text-center text-sm text-paper-muted">Cherchez un mot dans les titres et le texte de vos articles.</p>
                         )
-                    ) : isError ? (
-                        <p role="alert" className="px-6 py-10 text-center text-sm text-paper-muted">
-                            {navigator.onLine ? 'La recherche a échoué. Réessayez.' : 'La recherche demande une connexion.'}
-                        </p>
-                    ) : found.length === 0 ? (
-                        <div className="px-8 py-12 text-center" role="status">
-                            {isFetching ? (
-                                <div className="mx-auto w-7 h-7 border-2 border-nature/20 border-t-nature rounded-full animate-spin" aria-label="Recherche en cours" />
-                            ) : (
-                                <>
-                                    <p className="font-serif text-[22px] font-semibold text-paper-white">Aucun article trouvé</p>
-                                    <p className="mt-1 text-sm text-paper-muted">Essayez un autre mot.</p>
-                                </>
-                            )}
-                        </div>
                     ) : (
                         <>
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pt-3 pb-1.5">
                                 <p className="mr-auto text-[13px] font-semibold text-paper-muted" aria-live="polite">
-                                    {hits.length}
-                                    {filter === 'all' && found.length >= 30 ? '+' : ''} résultat{hits.length > 1 ? 's' : ''}
-                                    {filter !== 'all' && <span className="font-normal"> sur {found.length}{found.length >= 30 ? '+' : ''}</span>}
+                                    {waiting || (isFetching && !data) ? 'Recherche…' :
+                                        `${hits.length}${hasNextPage || limitReached ? '+' : ''} résultat${hits.length > 1 ? 's' : ''}`}
                                 </p>
                                 <div className="segmented !p-0.5" role="group" aria-label="Filtrer les résultats">
                                     {RESULT_FILTERS.map((f) => (
@@ -288,9 +287,14 @@ export function SearchPanel() {
                                     ))}
                                 </div>
                             </div>
-                            {hits.length === 0 && (
+                            {!waiting && isError && !isFetchNextPageError ? (
+                                <div role="alert" className="px-6 py-8 text-center text-sm text-paper-muted">
+                                    <p>{navigator.onLine ? 'La recherche a échoué.' : 'La recherche demande une connexion.'}</p>
+                                    <button className="btn-secondary mt-3" onClick={() => refetch()}>Réessayer</button>
+                                </div>
+                            ) : !waiting && !isFetching && hits.length === 0 && !hasNextPage && (
                                 <p className="px-6 py-8 text-center text-sm text-paper-muted" role="status">
-                                    Aucun résultat {filter === 'unread' ? 'non lu' : 'en favori'} parmi ces articles.
+                                    {filter === 'all' ? 'Aucun article trouvé. Essayez un autre mot.' : 'Aucun résultat avec ce filtre.'}
                                 </p>
                             )}
                             <ul ref={listRef} id="search-results" role="listbox" aria-label="Résultats" className={isFetching ? 'opacity-70' : ''}>
@@ -309,9 +313,9 @@ export function SearchPanel() {
                                         >
                                             <span className="flex items-center gap-1.5 text-xs text-paper-muted">
                                                 <FeedAvatar id={a.feed_id} title={a.feed_title} size={16} />
-                                                <span className="font-semibold text-paper-white">{a.feed_title}</span>
+                                                <span className="font-semibold text-paper-white truncate">{a.feed_title}</span>
                                                 <span aria-hidden="true">·</span>
-                                                <time dateTime={date}>{formatRelative(date)}</time>
+                                                <time className="shrink-0" dateTime={date}>{formatRelative(date)}</time>
                                             </span>
                                             <span className="font-serif text-[17px] leading-snug font-semibold text-paper-white">
                                                 <Highlight text={a.title} terms={terms} />
@@ -325,6 +329,19 @@ export function SearchPanel() {
                                     );
                                 })}
                             </ul>
+                            {!waiting && isFetchNextPageError && (
+                                <p role="alert" className="mt-4 text-center text-sm text-danger">Impossible de charger la suite.</p>
+                            )}
+                            {!waiting && hasNextPage && (
+                                <div className="flex justify-center p-4">
+                                    <button className="btn-secondary" disabled={isFetching} onClick={() => fetchNextPage()}>
+                                        {isFetchNextPageError ? 'Réessayer' : 'Voir plus'}
+                                    </button>
+                                </div>
+                            )}
+                            {!waiting && limitReached && (
+                                <p role="status" className="p-4 text-center text-sm text-paper-muted">Limite atteinte. Précisez votre recherche.</p>
+                            )}
                         </>
                     )}
                 </div>

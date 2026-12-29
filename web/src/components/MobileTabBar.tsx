@@ -16,13 +16,14 @@ export function MobileTabBar() {
             id: 'list',
             label: 'À lire',
             icon: 'inbox',
-            current: tab === 'list' && scope !== 'favorites',
-            onClick: () => setScope(scope === 'favorites' ? null : scope),
+            current: tab === 'list' && scope === null,
+            onClick: () => setScope(null),
             badge: unread > 0 ? (unread > 99 ? '99+' : String(unread)) : undefined,
         },
         { id: 'focus', label: 'Focus', icon: 'bolt', current: false, onClick: () => setFocusOpen(true) },
+        { id: 'later', label: 'Plus tard', icon: 'clock', current: tab === 'list' && scope === 'later', onClick: () => setScope('later') },
         { id: 'fav', label: 'Favoris', icon: 'star', current: tab === 'list' && scope === 'favorites', onClick: () => setScope('favorites') },
-        { id: 'feeds', label: 'Flux', icon: 'rss', current: tab === 'feeds', onClick: () => setTab('feeds') },
+        { id: 'feeds', label: 'Flux', icon: 'rss', current: tab === 'feeds' || (scope !== null && scope !== 'favorites' && scope !== 'later'), onClick: () => setTab('feeds') },
     ];
 
     return (
@@ -32,7 +33,7 @@ export function MobileTabBar() {
                     key={t.id}
                     onClick={t.onClick}
                     aria-current={t.current ? 'page' : undefined}
-                    className={`flex-1 min-h-[50px] flex flex-col items-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                    className={`flex-1 min-w-0 min-h-[50px] flex flex-col items-center gap-0.5 text-[11px] leading-4 font-semibold transition-colors ${
                         t.current ? 'text-nature' : 'text-paper-muted'
                     }`}
                 >

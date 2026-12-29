@@ -37,3 +37,9 @@ jobs:
 
       - name: Build
         run: npx vite build
+
+      - name: Installer Chromium pour les tests
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Vérifier Focus, la navigation mobile et la recherche
+        run: npm run test:ui

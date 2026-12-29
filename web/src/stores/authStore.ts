@@ -37,6 +37,11 @@ export const useAuthStore = create<AuthState>()(
 /** Clears every client-side copy of the user's data (logout / expired session). */
 export async function clearUserData() {
     try {
+        localStorage.removeItem('flowreader-recent-searches');
+    } catch {
+        // Storage and Cache Storage can be blocked independently.
+    }
+    try {
         if ('caches' in window) {
             const keys = await caches.keys();
             await Promise.all(keys.filter((k) => k.startsWith('api') || k === 'images').map((k) => caches.delete(k)));

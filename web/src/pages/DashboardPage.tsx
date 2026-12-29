@@ -344,13 +344,13 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
 
     const position = openIndex >= 0 ? `${openIndex + 1} sur ${articles.length}${hasNextPage ? '+' : ''}` : undefined;
 
-    const subtitleEl = (
+    const subtitleEl = feeds && !noFeeds && (
         <p className={`min-w-0 truncate text-[13px] ${currentFeed?.fetch_error ? 'text-danger' : 'text-paper-muted'}`} aria-live="polite">
             {subtitle}
         </p>
     );
 
-    const filter = !savedSet && (
+    const filter = !noFeeds && !savedSet && (
         <div className={`segmented shrink-0 ${paneMode ? '!p-0.5 [&>button]:!min-h-8 [&>button]:!px-2 [&>button]:!text-[12px]' : ''}`} role="group" aria-label="Articles affichés">
             <button aria-pressed={unreadPref} onClick={() => setUnreadOnly(true)}>Non lus</button>
             <button aria-pressed={!unreadPref} onClick={() => setUnreadOnly(false)}>Tous</button>
@@ -387,7 +387,7 @@ export function DashboardPage({ hidden }: DashboardPageProps) {
                 {searchButton}
                 <MoreMenu savedSet={savedSet} unreadTotal={unreadTotal} onRefresh={() => refreshMutation.mutate()} onMarkAll={markAll} view={view} setView={setView} />
             </div>
-            <div className="flex items-center px-5 pt-2.5 pb-3">{filter}</div>
+            {filter ? <div className="flex items-center px-5 pt-2.5 pb-3">{filter}</div> : <div className="h-3" />}
         </header>
     ) : (
         // Tablets and desktops: one ~64 px row. It wraps only when the column

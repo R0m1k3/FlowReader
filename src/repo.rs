@@ -513,6 +513,9 @@ pub async fn list_articles(pool: &PgPool, f: &ArticleFilter) -> Result<Vec<Artic
     if f.later_only {
         qb.push(" AND a.later_at IS NOT NULL");
     }
+    if f.exclude_later {
+        qb.push(" AND a.later_at IS NULL");
+    }
     if let Some(c) = f.cursor {
         qb.push(" AND (a.sort_at, a.id) < (")
             .push_bind(c.sort_at)
@@ -538,6 +541,8 @@ pub async fn search_articles(
     query: &str,
     limit: i64,
     offset: i64,
+    unread: bool,
+    favorites: bool,
 ) -> Result<Vec<Article>> {
     let q = format!(
         "SELECT {LIST_COLUMNS}
@@ -545,7 +550,9 @@ pub async fn search_articles(
          JOIN feeds f ON f.id = a.feed_id
          CROSS JOIN websearch_to_tsquery('french', $2) q
          WHERE f.user_id = $1 AND a.tsv @@ q
-         ORDER BY ts_rank_cd(a.tsv, q) DESC, a.sort_at DESC
+           AND (NOT $5 OR NOT a.is_read)
+           AND (NOT $6 OR a.is_favorite)
+         ORDER BY ts_rank_cd(a.tsv, q) DESC, a.sort_at DESC, a.id DESC
          LIMIT $3 OFFSET $4"
     );
     Ok(sqlx::query_as::<_, Article>(&q)
@@ -553,6 +560,8 @@ pub async fn search_articles(
         .bind(query)
         .bind(limit)
         .bind(offset)
+        .bind(unread)
+        .bind(favorites)
         .fetch_all(pool)
         .await?
         .into_iter()
@@ -591,22 +600,54 @@ pub async fn toggle_favorite(pool: &PgPool, id: Uuid, user_id: Uuid) -> Result<O
     .await
 }
 
-/// Puts an owned article in the "Plus tard" queue or takes it out; false
-/// when not found. Saving it again keeps its original date.
-pub async fn set_later(pool: &PgPool, id: Uuid, user_id: Uuid, later: bool) -> Result<bool> {
-    Ok(sqlx::query(
+/// A conditional removal can undo one specific save without erasing a later one.
+#[derive(Debug)]
+pub struct LaterResult {
+    pub changed: bool,
+    pub later_at: Option<DateTime<Utc>>,
+}
+
+pub async fn set_later(
+    pool: &PgPool,
+    id: Uuid,
+    user_id: Uuid,
+    later: bool,
+    expected: Option<DateTime<Utc>>,
+) -> Result<Option<LaterResult>> {
+    let updated = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
         "UPDATE articles a
-         SET later_at = CASE WHEN $3 THEN COALESCE(a.later_at, NOW()) ELSE NULL END
+         SET later_at = CASE WHEN $3 THEN NOW() ELSE NULL END
          FROM feeds f
-         WHERE a.id = $1 AND f.id = a.feed_id AND f.user_id = $2",
+         WHERE a.id = $1 AND f.id = a.feed_id AND f.user_id = $2
+           AND (a.later_at IS NULL) = $3
+           AND ($4::timestamptz IS NULL OR a.later_at = $4)
+         RETURNING a.later_at",
     )
     .bind(id)
     .bind(user_id)
     .bind(later)
-    .execute(pool)
+    .bind(expected)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(later_at) = updated {
+        return Ok(Some(LaterResult {
+            changed: true,
+            later_at,
+        }));
+    }
+    // A separate statement sees any concurrent commit that blocked the UPDATE.
+    Ok(sqlx::query_scalar(
+        "SELECT a.later_at FROM articles a JOIN feeds f ON f.id = a.feed_id
+         WHERE a.id = $1 AND f.user_id = $2",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(pool)
     .await?
-    .rows_affected()
-        > 0)
+    .map(|later_at| LaterResult {
+        changed: false,
+        later_at,
+    }))
 }
 
 pub async fn later_count(pool: &PgPool, user_id: Uuid) -> Result<i64> {
@@ -680,15 +721,18 @@ pub async fn set_ai_summary(pool: &PgPool, id: Uuid, summary: &str) -> Result<()
     Ok(())
 }
 
-/// Removes non-favorite articles ingested before `threshold`.
-pub async fn delete_old_articles(pool: &PgPool, threshold: DateTime<Utc>) -> Result<u64> {
-    Ok(
-        sqlx::query("DELETE FROM articles WHERE created_at < $1 AND NOT is_favorite")
-            .bind(threshold)
-            .execute(pool)
-            .await?
-            .rows_affected(),
+/// Only remove articles that are neither favorites nor saved for later.
+pub async fn delete_old_articles<'a>(
+    pool: impl sqlx::Executor<'a, Database = Postgres>,
+    threshold: DateTime<Utc>,
+) -> Result<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM articles WHERE created_at < $1 AND NOT is_favorite AND later_at IS NULL",
     )
+    .bind(threshold)
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 /// Pulls back publication dates that lie in the future (bad feed clocks):
@@ -748,6 +792,54 @@ pub fn non_empty(s: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cleanup_keeps_saved_articles() -> Result<()> {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        // Never run the maintenance DELETE on the shared articles table.
+        let pool = PgPool::connect(&url).await?;
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql(
+            "SET LOCAL search_path TO pg_temp;
+             CREATE TEMP TABLE articles (
+               id int PRIMARY KEY, created_at timestamptz, is_favorite bool,
+               later_at timestamptz, is_read bool
+             ) ON COMMIT DROP;
+             INSERT INTO articles VALUES
+             (1, now() - interval '1 day', false, NULL, false),
+             (2, now() - interval '1 day', false, now(), true),
+             (3, now() - interval '1 day', true, NULL, false),
+             (4, now() - interval '1 day', true, now(), true),
+             (5, now(), false, NULL, true),
+             (6, now() + interval '1 day', false, NULL, false);",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let cutoff = sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *tx)
+            .await?;
+        let ids = "SELECT id FROM articles ORDER BY id";
+        assert_eq!(delete_old_articles(&mut *tx, cutoff).await?, 1);
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(ids)
+                .fetch_all(&mut *tx)
+                .await?,
+            [2, 3, 4, 5, 6]
+        );
+        sqlx::query("UPDATE articles SET later_at = NULL")
+            .execute(&mut *tx)
+            .await?;
+        assert_eq!(delete_old_articles(&mut *tx, cutoff).await?, 1);
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(ids)
+                .fetch_all(&mut *tx)
+                .await?,
+            [3, 4, 5, 6]
+        );
+        tx.rollback().await
+    }
 
     #[tokio::test]
     async fn ingest_list_and_ownership() {
@@ -866,12 +958,34 @@ mod tests {
         assert_eq!(by_id(feed.id).last_article_at, newest);
         assert_eq!(by_id(empty.id).last_article_at, None);
         assert_eq!(
-            search_articles(&pool, user, "bonjour", 10, 0)
+            search_articles(&pool, user, "bonjour", 10, 0, false, false)
                 .await
                 .unwrap()
                 .len(),
             3
         );
+
+        // Only the oldest article is read and starred. It should be found even
+        // when the first 30 unfiltered matches are newer.
+        let extra: Vec<_> = (0..28).map(|i| item(&format!("extra{i}"), 0)).collect();
+        insert_articles(&pool, feed.id, &extra).await.unwrap();
+        let search = |owner, offset, unread, favorites| {
+            search_articles(&pool, owner, "bonjour", 30, offset, unread, favorites)
+        };
+        let first = search(user, 0, false, false).await.unwrap();
+        assert_eq!(first.len(), 30);
+        assert!(first.iter().all(|a| !a.is_favorite));
+        assert_eq!(
+            search(user, 30, false, false).await.unwrap()[0].id,
+            items[0].id
+        );
+        assert_eq!(
+            search(user, 0, false, true).await.unwrap()[0].id,
+            items[0].id
+        );
+        assert!(search(user, 0, true, true).await.unwrap().is_empty());
+        assert!(search(user, 30, true, false).await.unwrap().is_empty());
+        assert!(search(other, 0, false, true).await.unwrap().is_empty());
 
         delete_user(&pool, user).await.unwrap();
     }
@@ -990,7 +1104,13 @@ mod tests {
         // 3. Later: set, list order and cursor, count, clear; another user's
         // article is untouched.
         for a in [&a_items[0], &b_items[1], &a_items[2]] {
-            assert!(set_later(&pool, a.id, user, true).await.unwrap());
+            assert!(
+                set_later(&pool, a.id, user, true, None)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .changed
+            );
         }
         assert_eq!(later_count(&pool, user).await.unwrap(), 3);
         let mut f = ArticleFilter {
@@ -1020,7 +1140,13 @@ mod tests {
         f.limit = 10;
         f.unread_only = true;
         assert_eq!(list_articles(&pool, &f).await.unwrap().len(), 2);
-        assert!(set_later(&pool, b_items[1].id, user, false).await.unwrap());
+        assert!(
+            set_later(&pool, b_items[1].id, user, false, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .changed
+        );
         assert_eq!(later_count(&pool, user).await.unwrap(), 2);
         let foreign_article = list_articles(
             &pool,
@@ -1033,8 +1159,54 @@ mod tests {
         .await
         .unwrap()[0]
             .id;
-        assert!(!set_later(&pool, foreign_article, user, true).await.unwrap());
+        assert!(set_later(&pool, foreign_article, user, true, None)
+            .await
+            .unwrap()
+            .is_none());
         assert_eq!(later_count(&pool, other).await.unwrap(), 0);
+
+        let id = a_items[2].id;
+        let old = set_later(&pool, id, user, true, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!old.changed);
+        assert!(old.later_at.is_some());
+        assert_eq!(old.later_at, page1[1].later_at);
+        let deck = list_articles(
+            &pool,
+            &ArticleFilter {
+                user_id: user,
+                exclude_later: true,
+                unread_only: true,
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(deck.len(), 2);
+        assert!(deck.iter().all(|a| a.later_at.is_none() && !a.is_read));
+        let removed = set_later(&pool, id, user, false, old.later_at)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(removed.changed && removed.later_at.is_none());
+        let again = set_later(&pool, id, user, true, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let stale = set_later(&pool, id, user, false, old.later_at)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!stale.changed);
+        assert_eq!(stale.later_at, again.later_at);
+        assert!(again.changed && again.later_at.is_some());
+        assert!(set_later(&pool, id, other, false, again.later_at)
+            .await
+            .unwrap()
+            .is_none());
 
         // 4. Folders: create, duplicate, rename, delete; another user's folder
         // can't be assigned.

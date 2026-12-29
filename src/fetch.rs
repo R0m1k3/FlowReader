@@ -21,7 +21,7 @@ use crate::repo;
 pub const FETCH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// Cap of the retry delay of a failing feed.
 const MAX_BACKOFF: Duration = Duration::from_secs(24 * 3600);
-/// How long non-favorite articles are kept. Older items are not
+/// Retention for articles outside favorites and "Plus tard". Older items are not
 /// (re-)ingested, so the cleaner can't resurrect old posts as unread.
 pub const ARTICLE_RETENTION: chrono::Duration = chrono::Duration::days(30);
 /// Bound of a single feed download + parse + insert.
