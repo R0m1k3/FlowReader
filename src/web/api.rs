@@ -703,6 +703,7 @@ pub struct ListQuery {
     cursor: Option<String>,
     unread: Option<String>,
     exclude_later: Option<String>,
+    favorites: Option<String>,
     q: Option<String>,
     offset: Option<String>,
 }
@@ -888,6 +889,8 @@ pub async fn search_articles(
         query,
         parse_limit(q.limit.as_deref()),
         offset,
+        q.unread.as_deref() == Some("true"),
+        q.favorites.as_deref() == Some("true"),
     )
     .await
     {

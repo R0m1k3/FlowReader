@@ -541,6 +541,8 @@ pub async fn search_articles(
     query: &str,
     limit: i64,
     offset: i64,
+    unread: bool,
+    favorites: bool,
 ) -> Result<Vec<Article>> {
     let q = format!(
         "SELECT {LIST_COLUMNS}
@@ -548,7 +550,9 @@ pub async fn search_articles(
          JOIN feeds f ON f.id = a.feed_id
          CROSS JOIN websearch_to_tsquery('french', $2) q
          WHERE f.user_id = $1 AND a.tsv @@ q
-         ORDER BY ts_rank_cd(a.tsv, q) DESC, a.sort_at DESC
+           AND (NOT $5 OR NOT a.is_read)
+           AND (NOT $6 OR a.is_favorite)
+         ORDER BY ts_rank_cd(a.tsv, q) DESC, a.sort_at DESC, a.id DESC
          LIMIT $3 OFFSET $4"
     );
     Ok(sqlx::query_as::<_, Article>(&q)
@@ -556,6 +560,8 @@ pub async fn search_articles(
         .bind(query)
         .bind(limit)
         .bind(offset)
+        .bind(unread)
+        .bind(favorites)
         .fetch_all(pool)
         .await?
         .into_iter()
@@ -952,12 +958,34 @@ mod tests {
         assert_eq!(by_id(feed.id).last_article_at, newest);
         assert_eq!(by_id(empty.id).last_article_at, None);
         assert_eq!(
-            search_articles(&pool, user, "bonjour", 10, 0)
+            search_articles(&pool, user, "bonjour", 10, 0, false, false)
                 .await
                 .unwrap()
                 .len(),
             3
         );
+
+        // Only the oldest article is read and starred. It should be found even
+        // when the first 30 unfiltered matches are newer.
+        let extra: Vec<_> = (0..28).map(|i| item(&format!("extra{i}"), 0)).collect();
+        insert_articles(&pool, feed.id, &extra).await.unwrap();
+        let search = |owner, offset, unread, favorites| {
+            search_articles(&pool, owner, "bonjour", 30, offset, unread, favorites)
+        };
+        let first = search(user, 0, false, false).await.unwrap();
+        assert_eq!(first.len(), 30);
+        assert!(first.iter().all(|a| !a.is_favorite));
+        assert_eq!(
+            search(user, 30, false, false).await.unwrap()[0].id,
+            items[0].id
+        );
+        assert_eq!(
+            search(user, 0, false, true).await.unwrap()[0].id,
+            items[0].id
+        );
+        assert!(search(user, 0, true, true).await.unwrap().is_empty());
+        assert!(search(user, 30, true, false).await.unwrap().is_empty());
+        assert!(search(other, 0, false, true).await.unwrap().is_empty());
 
         delete_user(&pool, user).await.unwrap();
     }

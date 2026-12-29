@@ -120,9 +120,10 @@ export const articlesApi = {
         });
     },
 
-    search(query: string, limit = 30, offset = 0): Promise<Article[]> {
+    search(query: string, limit: number, offset: number, filter: 'all' | 'unread' | 'favorites', signal: AbortSignal): Promise<Article[]> {
         const params = new URLSearchParams({ q: query, limit: String(limit), offset: String(offset) });
-        return apiFetch<Article[]>(`/articles/search?${params}`);
+        if (filter !== 'all') params.set(filter, 'true');
+        return apiFetch<Article[]>(`/articles/search?${params}`, { signal });
     },
 
     summarize(id: string): Promise<{ summary: string }> {
