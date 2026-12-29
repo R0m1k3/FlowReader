@@ -680,15 +680,18 @@ pub async fn set_ai_summary(pool: &PgPool, id: Uuid, summary: &str) -> Result<()
     Ok(())
 }
 
-/// Removes non-favorite articles ingested before `threshold`.
-pub async fn delete_old_articles(pool: &PgPool, threshold: DateTime<Utc>) -> Result<u64> {
-    Ok(
-        sqlx::query("DELETE FROM articles WHERE created_at < $1 AND NOT is_favorite")
-            .bind(threshold)
-            .execute(pool)
-            .await?
-            .rows_affected(),
+/// Only remove articles that are neither favorites nor saved for later.
+pub async fn delete_old_articles<'a>(
+    pool: impl sqlx::Executor<'a, Database = Postgres>,
+    threshold: DateTime<Utc>,
+) -> Result<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM articles WHERE created_at < $1 AND NOT is_favorite AND later_at IS NULL",
     )
+    .bind(threshold)
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 /// Pulls back publication dates that lie in the future (bad feed clocks):
@@ -748,6 +751,54 @@ pub fn non_empty(s: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cleanup_keeps_saved_articles() -> Result<()> {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            return Ok(());
+        };
+        // Never run the maintenance DELETE on the shared articles table.
+        let pool = PgPool::connect(&url).await?;
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql(
+            "SET LOCAL search_path TO pg_temp;
+             CREATE TEMP TABLE articles (
+               id int PRIMARY KEY, created_at timestamptz, is_favorite bool,
+               later_at timestamptz, is_read bool
+             ) ON COMMIT DROP;
+             INSERT INTO articles VALUES
+             (1, now() - interval '1 day', false, NULL, false),
+             (2, now() - interval '1 day', false, now(), true),
+             (3, now() - interval '1 day', true, NULL, false),
+             (4, now() - interval '1 day', true, now(), true),
+             (5, now(), false, NULL, true),
+             (6, now() + interval '1 day', false, NULL, false);",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let cutoff = sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *tx)
+            .await?;
+        let ids = "SELECT id FROM articles ORDER BY id";
+        assert_eq!(delete_old_articles(&mut *tx, cutoff).await?, 1);
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(ids)
+                .fetch_all(&mut *tx)
+                .await?,
+            [2, 3, 4, 5, 6]
+        );
+        sqlx::query("UPDATE articles SET later_at = NULL")
+            .execute(&mut *tx)
+            .await?;
+        assert_eq!(delete_old_articles(&mut *tx, cutoff).await?, 1);
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(ids)
+                .fetch_all(&mut *tx)
+                .await?,
+            [3, 4, 5, 6]
+        );
+        tx.rollback().await
+    }
 
     #[tokio::test]
     async fn ingest_list_and_ownership() {
