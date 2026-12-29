@@ -4,7 +4,6 @@ import type { Article } from '../api/articles';
 import { usePrefetchOnHover } from '../hooks/useArticleActions';
 import { formatRelative, readingTimeLabel } from '../lib/format';
 import { FeedAvatar } from './FeedAvatar';
-import { FeedCoverFallback } from './FeedCoverFallback';
 import { Icon } from './Icon';
 import { summaryText } from '../lib/summary';
 
@@ -68,8 +67,8 @@ function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorit
                 }}
             >
                 {/* Cover */}
-                <div className={`aspect-[16/10] overflow-hidden relative bg-carbon-dark ${article.is_read ? 'opacity-70' : ''}`}>
-                    {showImage ? (
+                {showImage && (
+                    <div className={`aspect-[16/10] overflow-hidden relative bg-carbon-dark ${article.is_read ? 'opacity-70' : ''}`}>
                         <img
                             src={article.image_url}
                             alt=""
@@ -82,10 +81,8 @@ function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorit
                             onLoad={() => setImgLoaded(true)}
                             onError={() => setImgFailed(true)}
                         />
-                    ) : (
-                        <FeedCoverFallback feedId={article.feed_id} feedTitle={article.feed_title} title={article.title} />
-                    )}
-                </div>
+                    </div>
+                )}
 
                 {/* Body */}
                 <div className="flex-1 flex flex-col gap-2 px-[18px] pt-4 pb-1.5">
@@ -105,7 +102,7 @@ function ArticleCardImpl({ article, index, onOpen, onToggleRead, onToggleFavorit
                         <button
                             type="button"
                             onClick={() => onOpen(article)}
-                            className="text-left after:absolute after:inset-0 after:z-0 focus-visible:outline-none"
+                            className="text-left after:absolute after:inset-0 after:z-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
                         >
                             {unread && <span className="sr-only">Non lu : </span>}
                             {article.title}
