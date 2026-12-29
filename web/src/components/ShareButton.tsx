@@ -87,7 +87,7 @@ export function ShareButton({ article, className = 'icon-btn', iconSize = 18, me
                     <div
                         ref={menuRef}
                         role="menu"
-                        className={`absolute w-52 surface-card z-50 py-1 text-sm animate-fade-in ${menuAbove ? 'left-0 bottom-14' : 'right-0 top-12'}`}
+                        className={`absolute w-52 surface-card z-50 py-1 text-sm animate-fade-in ${menuAbove ? 'left-1/2 -translate-x-1/2 bottom-14 max-w-[calc(100vw-2rem)] max-h-[65dvh] overflow-y-auto' : 'right-0 top-12'}`}
                     >
                         {items.map((it) => (
                             <button

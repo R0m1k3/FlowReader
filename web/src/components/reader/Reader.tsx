@@ -309,7 +309,7 @@ export function Reader({
                         <span className="flex-1 min-w-0 flex items-center justify-center md:justify-start gap-3 md:pl-2 text-xs text-paper-muted tabular-nums">
                             {position && <span className="truncate">{position}</span>}
                             {remaining !== null && (
-                                <span className="hidden md:inline-flex items-center gap-1 truncate">
+                                <span className="hidden lg:inline-flex items-center gap-1 truncate">
                                     <Icon name="clock" size={14} />
                                     ~{remaining} min restante{remaining > 1 ? 's' : ''}
                                 </span>
@@ -478,20 +478,20 @@ export function Reader({
                 {/* Bottom action bar (phones) */}
                 <nav
                     aria-label="Actions sur l’article"
-                    className="md:hidden mt-auto sticky bottom-0 z-20 flex items-center gap-1 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-carbon-light/95 backdrop-blur border-t border-line"
+                    className="md:hidden mt-auto sticky bottom-0 z-20 flex items-center gap-0 px-2 min-[360px]:gap-1 min-[360px]:px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-carbon-light/95 backdrop-blur border-t border-line"
                 >
-                    {laterButton('tool-btn !w-12 !h-12 !text-paper-white', 24)}
-                    {favButton('tool-btn !w-12 !h-12 !text-paper-white', 24)}
-                    <ShareButton article={article} className="tool-btn !w-12 !h-12 !text-paper-white" iconSize={23} menuAbove />
+                    {laterButton('tool-btn min-[360px]:!w-12 min-[360px]:!h-12 !text-paper-white', 24)}
+                    {favButton('tool-btn min-[360px]:!w-12 min-[360px]:!h-12 !text-paper-white', 24)}
+                    <ShareButton article={article} className="tool-btn min-[360px]:!w-12 min-[360px]:!h-12 !text-paper-white" iconSize={23} menuAbove />
                     {listArticle.url && (
-                        <button onClick={openOriginal} className="tool-btn !w-12 !h-12 !text-paper-white" aria-label="Ouvrir l’original">
+                        <button onClick={openOriginal} className="tool-btn min-[360px]:!w-12 min-[360px]:!h-12 !text-paper-white" aria-label="Ouvrir l’original">
                             <Icon name="external" size={22} />
                         </button>
                     )}
                     <span className="flex-1" />
                     <button
                         onClick={onNext ?? onClose}
-                        className="inline-flex items-center gap-2 min-h-12 pl-5 pr-4 rounded-full bg-nature text-on-nature text-[15px] font-semibold active:scale-[0.97] transition-transform"
+                        className="inline-flex items-center gap-1 min-h-11 px-3 min-[360px]:gap-2 min-[360px]:min-h-12 min-[360px]:pl-5 min-[360px]:pr-4 rounded-full bg-nature text-on-nature text-[15px] font-semibold active:scale-[0.97] transition-transform"
                     >
                         {onNext ? 'Suivant' : 'Terminé'}
                         <Icon name={onNext ? 'arrowRight' : 'check'} size={18} strokeWidth={2.2} />

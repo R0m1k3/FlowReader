@@ -57,6 +57,8 @@
 
 /* ---------- Sepia theme: long-form paper ---------- */
 .sepia {
+  /* Tailwind also generates a sepia filter utility. Keep photos and avatars in colour. */
+  filter: none;
   --color-carbon: #F1E7D0;
   --color-carbon-light: #FBF4E4;
   --color-carbon-dark: #E8DCC2;
