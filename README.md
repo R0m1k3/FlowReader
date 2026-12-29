@@ -140,6 +140,10 @@ DATABASE_URL=postgres://flowreader:flowreader@localhost:5432/flowreader?sslmode=
 make test lint
 ```
 
+### Parcours de lecture dans Chromium
+
+Depuis `web`, après `npm ci` et `npm run build`, lancez `npx playwright install --only-shell chromium` puis `npm run test:ui`. Les tests utilisent des articles fictifs et des réponses HTTP simulées. Si Chromium est déjà installé, indiquez le chemin de son exécutable dans `CHROMIUM_PATH`.
+
 ## 🏗️ Architecture
 
 ```mermaid
