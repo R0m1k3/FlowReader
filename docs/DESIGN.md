@@ -52,7 +52,7 @@ en sombre.
 
 | Token | Rôle | Clair | Sépia | Sombre |
 |---|---|---|---|---|
-| `earth` | favoris (étoile, geste « garder ») | `#B4532A` | `#9A4A2A` | `#E8946F` |
+| `earth` | favoris (étoile) | `#B4532A` | `#9A4A2A` | `#E8946F` |
 | `earth-light` | variante claire | `#C9714F` | = clair | `#EDA585` |
 | `on-earth` | texte sur un fond `earth` | `#FFFFFF` | = clair | `#2A0F05` |
 
@@ -185,8 +185,7 @@ des utilitaires.
 sélection et focus, contenus produits par l’application (résumé IA, puces). C’est la
 seule couleur d’action.
 
-**Terracotta (`earth`)** : uniquement les favoris (étoile, geste « garder » du mode
-focus, balayage vers la gauche). Ne jamais l’utiliser pour une action générique, une
+**Terracotta (`earth`)** : uniquement les favoris (étoile, balayage vers la gauche en liste et en magazine). Dans Focus, le balayage gauche garde un article dans « Plus tard » et utilise le vert de l’horloge. Ne jamais l’utiliser pour une action générique, une
 alerte ou une décoration.
 
 **Rouge (`danger`)** : erreurs et actions destructrices, rien d’autre.

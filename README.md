@@ -16,11 +16,13 @@ FlowReader n'est pas juste un autre lecteur RSS. C'est une expérience de lectur
 
 ### 🧘 Mode Focus
 
-Une interface immersive inspirée des applications de rencontre pour trier vos flux à la vitesse de la pensée.
+Focus propose jusqu’à 100 articles non lus qui ne figurent pas dans « Plus tard ».
 
-- **Swipe à droite :** Article lu / archivé.
-- **Swipe à gauche :** Article gardé pour plus tard.
-- **Double-clic :** Lecture immédiate.
+- Glissez vers la droite pour marquer un article comme lu.
+- Glissez vers la gauche pour le garder dans « Plus tard » sans le marquer comme lu.
+- Appuyez sur **Lire** pour ouvrir l’article, ou sur **Annuler** pour revenir sur le dernier geste, même en fin de série.
+
+Les favoris et les articles de « Plus tard » échappent au nettoyage quotidien. Les autres articles sont supprimés après 30 jours à compter de leur import. Supprimer un flux efface aussi ses articles gardés.
 
 ![Mode Focus](https://placehold.co/800x450/1e1e1e/22C55E?text=Mode+Focus)
 
@@ -111,9 +113,9 @@ les comptes, sessions, flux et articles existants sont conservés.
 ### Lecture
 
 - Bureau (≥ 1280 px) : trois panneaux — flux, liste, lecteur. Tablette : liste et lecteur côte à côte,
-  les flux dans un tiroir. Téléphone : une colonne avec une barre d'onglets (À lire, Focus, Favoris, Flux)
+  les flux dans un tiroir. Téléphone : une colonne avec une barre d'onglets (À lire, Focus, Plus tard, Favoris, Flux)
   et des gestes sur les articles (glisser → lu, glisser ← favori).
-- Vue **liste** (vignettes carrées) ou **magazine** (grandes cartes), au choix.
+- Vue **liste** (petites vignettes) ou **magazine** (cartes avec couverture si une image est disponible), au choix.
 - Recherche dans les titres et le texte des articles : `⌘K` / `Ctrl+K` ou `/`.
 - Raccourcis clavier : `j`/`k` naviguer, `o` ouvrir, `m` lu/non lu, `s` favori, `v` original,
   `/` ou `⌘K` rechercher, `u` non lus/tous, `r` actualiser, `Espace` page suivante puis article suivant,
