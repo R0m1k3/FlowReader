@@ -35,6 +35,7 @@ export interface ListArticlesOptions {
     limit?: number;
     cursor?: string;
     unread?: boolean;
+    excludeLater?: boolean;
     favorites?: boolean;
     feedId?: string | null;
 }
@@ -58,6 +59,7 @@ export const articlesApi = {
         if (options.cursor) params.set('cursor', options.cursor);
         if (options.unread) params.set('unread', 'true');
 
+        if (options.excludeLater) params.set('exclude_later', 'true');
         let path = '/articles';
         if (options.favorites) path = '/articles/favorites';
         else if (options.feedId) path = `/feeds/${options.feedId}/articles`;
@@ -80,8 +82,9 @@ export const articlesApi = {
         return apiFetch('/articles/later/count');
     },
 
-    setLater(id: string, on: boolean): Promise<{ is_later: boolean }> {
-        return apiFetch(`/articles/${id}/later`, { method: on ? 'POST' : 'DELETE' });
+    setLater(id: string, on: boolean, expected?: string): Promise<{ is_later: boolean; changed: boolean; later_at: string | null }> {
+        const query = expected ? `?if_later_at=${encodeURIComponent(expected)}` : '';
+        return apiFetch(`/articles/${id}/later${query}`, { method: on ? 'POST' : 'DELETE' });
     },
 
     get(id: string): Promise<ArticleDetail> {

@@ -77,6 +77,11 @@ function bumpUnread(qc: QueryClient, feedId: string, delta: number) {
     );
 }
 
+export function invalidateLater(qc: QueryClient) {
+    void qc.invalidateQueries({ queryKey: ['articles', { later: true }] });
+    void qc.invalidateQueries({ queryKey: ['articles', 'later-count'] });
+}
+
 /** Read / favorite / "Plus tard" actions with optimistic cache updates and rollback on error. */
 export function useArticleActions() {
     const qc = useQueryClient();
@@ -110,17 +115,16 @@ export function useArticleActions() {
     });
 
     const laterMutation = useMutation({
-        mutationFn: ({ id, on }: { id: string; on: boolean; prev?: string }) => articlesApi.setLater(id, on),
+        mutationFn: ({ id, on, expected }: { id: string; on: boolean; prev?: string; expected?: string }) =>
+            articlesApi.setLater(id, on, expected),
         onMutate: ({ id, on }) => patchArticle(qc, id, { later_at: on ? new Date().toISOString() : undefined }),
+        onSuccess: (res, { id }) => patchArticle(qc, id, { later_at: res.later_at ?? undefined }),
         onError: (_e, { id, prev }) => patchArticle(qc, id, { later_at: prev }),
-        // The queue, its counter and the sidebar views follow the server.
-        onSettled: () => {
-            qc.invalidateQueries({ queryKey: ['articles'] });
-            qc.invalidateQueries({ queryKey: ['articles', 'later-count'] });
-            qc.invalidateQueries({ queryKey: ['folders'] });
-        },
+        onSettled: () => invalidateLater(qc),
     });
 
+    const { mutateAsync: saveRead } = readMutation;
+    const { mutateAsync: saveLater } = laterMutation;
     const { mutate: mutateRead } = readMutation;
     const { mutate: mutateFavorite } = favoriteMutation;
     const { mutate: mutateLater } = laterMutation;
@@ -144,7 +148,7 @@ export function useArticleActions() {
     );
 
     return useMemo(
-        () => ({ setRead, toggleRead, toggleFavorite, toggleLater }),
-        [setRead, toggleRead, toggleFavorite, toggleLater],
+        () => ({ setRead, toggleRead, toggleFavorite, toggleLater, saveRead, saveLater }),
+        [setRead, toggleRead, toggleFavorite, toggleLater, saveRead, saveLater],
     );
 }

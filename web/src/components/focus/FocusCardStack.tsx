@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion';
-import type { Article } from '../../api/articles';
+import { ApiError, type Article } from '../../api/articles';
 import { useArticleActions } from '../../hooks/useArticleActions';
+import { FocusEmptyState } from './FocusEmptyState';
 import { FocusCard } from './FocusCard';
 import { Reader } from '../reader/Reader';
 import { Icon } from '../Icon';
 
 interface FocusCardStackProps {
     articles: Article[];
-    onEmpty: () => void;
-    onExit?: () => void;
+    onExit: () => void;
 }
 
 type Action = 'read' | 'keep';
@@ -58,8 +58,8 @@ function SwipeableCard({ article, index, isTop, onAction }: SwipeableCardProps) 
                             Lu
                         </div>
                     </motion.div>
-                    <motion.div style={{ opacity: opacityKeep }} className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none rounded-3xl bg-earth/15">
-                        <div className="border-4 border-earth text-earth font-black text-3xl uppercase tracking-widest px-4 py-2 rounded-lg rotate-12 bg-carbon-light/80">
+                    <motion.div style={{ opacity: opacityKeep }} className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none rounded-3xl bg-nature/15">
+                        <div className="border-4 border-nature text-nature font-black text-3xl uppercase tracking-widest px-4 py-2 rounded-lg rotate-12 bg-carbon-light/80">
                             Plus tard
                         </div>
                     </motion.div>
@@ -70,41 +70,79 @@ function SwipeableCard({ article, index, isTop, onAction }: SwipeableCardProps) 
     );
 }
 
-export function FocusCardStack({ articles, onEmpty, onExit }: FocusCardStackProps) {
-    const { setRead } = useArticleActions();
+interface HistoryEntry {
+    index: number;
+    article: Article;
+    action: Action;
+    savedAt?: string;
+}
+
+export function FocusCardStack({ articles, onExit }: FocusCardStackProps) {
+    const { saveRead, saveLater } = useArticleActions();
     const [currentIndex, setCurrentIndex] = useState(0);
     const [reading, setReading] = useState(false);
-    // History of actions so "undo" also restores the unread state on the server.
-    const history = useRef<Action[]>([]);
+    const [history, setHistory] = useState<HistoryEntry[]>([]);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
     const [announce, setAnnounce] = useState('');
+    const locked = useRef(false);
+    const mounted = useRef(false);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
 
     const top = articles[currentIndex];
     const visible = articles.slice(currentIndex, currentIndex + 3);
 
-    const act = useCallback(
-        (action: Action) => {
-            const a = articles[currentIndex];
-            if (!a) return;
-            if (action === 'read') setRead(a, true);
-            history.current.push(action);
-            setAnnounce(action === 'read' ? `« ${a.title} » marqué comme lu` : `« ${a.title} » gardé pour plus tard`);
-            setCurrentIndex((i) => i + 1);
-        },
-        [articles, currentIndex, setRead],
-    );
+    const act = useCallback(async (action: Action | 'undo') => {
+        const last = history.at(-1);
+        const undoing = action === 'undo';
+        const article = undoing ? last?.article : top;
+        if (!article || locked.current) return;
+        locked.current = true;
+        setBusy(true);
+        setError('');
+        const id = article.id;
+        try {
+            let savedAt: string | undefined;
+            if (action === 'keep') {
+                const result = await saveLater({ id, on: true, prev: article.later_at });
+                // Keep microseconds exactly as received. Never undo someone else's save.
+                if (result.changed && result.later_at) savedAt = result.later_at;
+            } else if (action === 'read' || last?.action === 'read') {
+                await saveRead({ id, feedId: article.feed_id, read: undoing ? article.is_read : true });
+            } else if (last?.savedAt) {
+                await saveLater({ id, on: false, expected: last.savedAt, prev: last.savedAt });
+            }
+            if (!mounted.current) return;
+            if (action === 'undo' && last) {
+                setHistory(history.slice(0, -1));
+                setCurrentIndex(last.index);
+                setAnnounce('Retour à la carte précédente');
+            } else if (action !== 'undo') {
+                setHistory([...history, { index: currentIndex, article, action, savedAt }]);
+                setAnnounce(action === 'read' ? `« ${article.title} » marqué comme lu` : `« ${article.title} » gardé pour plus tard`);
+                setCurrentIndex(currentIndex + 1);
+                if (currentIndex + 1 >= articles.length) setReading(false);
+            }
+        } catch (e) {
+            if (!mounted.current) return;
+            setReading(false);
+            if (e instanceof ApiError && e.status === 404) {
+                if (undoing) setHistory(history.slice(0, -1));
+                else setCurrentIndex(currentIndex + 1);
+                setError('Cet article a été supprimé.');
+            } else {
+                setError(undoing ? 'Annulation impossible. Réessayez.' : 'Action non confirmée. Réessayez.');
+            }
+        } finally {
+            locked.current = false;
+            if (mounted.current) setBusy(false);
+        }
+    }, [articles.length, currentIndex, history, saveLater, saveRead, top]);
 
-    const undo = useCallback(() => {
-        if (currentIndex === 0) return;
-        const last = history.current.pop();
-        const prev = articles[currentIndex - 1];
-        if (last === 'read' && prev) setRead(prev, false);
-        setAnnounce('Action annulée');
-        setCurrentIndex((i) => Math.max(0, i - 1));
-    }, [articles, currentIndex, setRead]);
-
-    useEffect(() => {
-        if (currentIndex >= articles.length && articles.length > 0) onEmpty();
-    }, [currentIndex, articles.length, onEmpty]);
+    const undo = useCallback(() => { void act('undo'); }, [act]);
 
     // Keyboard: ← keep, → read, Entrée/o read it, u/Backspace undo, Échap quit.
     useEffect(() => {
@@ -120,7 +158,7 @@ export function FocusCardStack({ articles, onEmpty, onExit }: FocusCardStackProp
                     break;
                 case 'Enter':
                 case 'o':
-                    if ((e.target as HTMLElement).tagName === 'BUTTON') return;
+                    if (!top || locked.current || (e.target as HTMLElement).tagName === 'BUTTON') return;
                     setReading(true);
                     break;
                 case 'u':
@@ -137,14 +175,18 @@ export function FocusCardStack({ articles, onEmpty, onExit }: FocusCardStackProp
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [reading, act, undo, onExit]);
+    }, [reading, act, undo, onExit, top]);
 
-    if (!top) return null;
+    if (!top) {
+        return <FocusEmptyState complete onBack={onExit} onUndo={history.length ? undo : undefined} busy={busy} error={error} />;
+    }
 
     return (
         <div className="relative w-full h-full flex flex-col items-center justify-center gap-5">
             <p className="sr-only" aria-live="polite">{announce}</p>
 
+            {error && <p role="alert" className="text-sm text-danger text-center">{error}</p>}
+            {busy && <span role="status" className="sr-only">Enregistrement…</span>}
             {/* Progress through the deck */}
             <div className="w-full max-w-md flex flex-col items-center gap-2">
                 <p className="text-xs text-paper-muted tabular-nums">
@@ -168,20 +210,21 @@ export function FocusCardStack({ articles, onEmpty, onExit }: FocusCardStackProp
             </div>
 
             {/* Controls (every gesture has a labelled button equivalent) */}
-            <div className="flex justify-center items-start gap-5 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <div className="flex justify-center items-start gap-3 sm:gap-5 pb-[max(1rem,env(safe-area-inset-bottom))]">
                 <button
+                    disabled={busy}
                     onClick={() => act('keep')}
-                    className="flex flex-col items-center gap-1.5 text-xs font-semibold text-earth"
+                    className="flex flex-col items-center gap-1.5 text-xs font-semibold text-nature"
                     title="Garder pour plus tard (←)"
                 >
-                    <span className="w-[60px] h-[60px] rounded-full border-2 border-earth flex items-center justify-center hover:bg-earth hover:text-on-earth transition-colors">
+                    <span className="w-[60px] h-[60px] rounded-full border-2 border-nature flex items-center justify-center hover:bg-nature hover:text-on-nature transition-colors">
                         <Icon name="clock" size={26} strokeWidth={2} />
                     </span>
                     Plus tard
                 </button>
                 <button
                     onClick={undo}
-                    disabled={currentIndex === 0}
+                    disabled={!history.length || busy}
                     className="pt-1.5 flex flex-col items-center gap-1.5 text-xs font-semibold text-paper-muted disabled:opacity-40"
                     title="Annuler (u)"
                 >
@@ -191,6 +234,7 @@ export function FocusCardStack({ articles, onEmpty, onExit }: FocusCardStackProp
                     Annuler
                 </button>
                 <button
+                    disabled={busy}
                     onClick={() => setReading(true)}
                     className="pt-1.5 flex flex-col items-center gap-1.5 text-xs font-semibold text-paper-muted"
                     title="Lire l’article (Entrée)"
@@ -201,6 +245,7 @@ export function FocusCardStack({ articles, onEmpty, onExit }: FocusCardStackProp
                     Lire
                 </button>
                 <button
+                    disabled={busy}
                     onClick={() => act('read')}
                     className="flex flex-col items-center gap-1.5 text-xs font-semibold text-nature"
                     title="Marquer comme lu (→)"
@@ -220,10 +265,7 @@ export function FocusCardStack({ articles, onEmpty, onExit }: FocusCardStackProp
                     hasPrev={false}
                     backLabel="Mode Focus"
                     onClose={() => setReading(false)}
-                    onNext={() => {
-                        act('read');
-                        if (!articles[currentIndex + 1]) setReading(false);
-                    }}
+                    onNext={() => { void act('read'); }}
                 />
             )}
         </div>

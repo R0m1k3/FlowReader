@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
-import { patchArticle } from './useArticleActions';
+import { invalidateLater, patchArticle } from './useArticleActions';
 
 interface LiveState {
     /** Articles fetched since the list was last loaded (not yet shown). */
@@ -52,6 +52,10 @@ export function useWebsocket() {
             switch (msg.type) {
                 case 'article_updated': {
                     const { id, ...rest } = p as { id: string } & Record<string, unknown>;
+                    if ('later_at' in rest) {
+                        rest.later_at ??= undefined;
+                        invalidateLater(qc);
+                    }
                     if (id) patchArticle(qc, id, rest);
                     if ('is_read' in rest) refreshFeedsSoon();
                     break;
